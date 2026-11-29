@@ -5,9 +5,11 @@
 //   node server.js            → http://localhost:3000
 
 import { createServer } from 'node:http'
-import { readFile, stat } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { writeFileSync, mkdirSync } from 'node:fs'
 import { extname, join, normalize, sep } from 'node:path'
-import { gzipSync } from 'node:zlib'
+import { brotliCompress, gzip, constants as zlib } from 'node:zlib'
+import { promisify } from 'node:util'
 import { AIRPORT } from './public/js/airport.js'
 import { fileURLToPath } from 'node:url'
 
@@ -23,31 +25,88 @@ const NOT_AIRCRAFT_TYPES = new Set(['GND', 'TWR', 'SERV', 'TEST', 'BALL'])
 
 const TFL_STOPS = AIRPORT.stations.flatMap((s) => s.stops.map((id) => ({ id, station: s.key })))
 
-// ---- tiny cache helper -----------------------------------------------------
+// ---- cached sources ---------------------------------------------------------
 
-function cached(ttlMs, load) {
+// A value fetched from somewhere slow, shared by every visitor.
+//
+//  - Once it has a value, a request never waits: it gets what is on hand.
+//  - While anybody is asking, the value is refreshed every `ttlMs` behind the
+//    scenes; when nobody has asked for a while the refreshing stops.
+//  - After a failure the next attempt waits longer each time (up to a minute),
+//    so a source that is down is not hammered.
+function cached(name, ttlMs, load) {
   let value = null
   let at = 0
   let inflight = null
-  return async () => {
-    if (value && Date.now() - at < ttlMs) return value
+  let failures = 0
+  let retryAt = 0
+  let lastAsked = 0
+  let timer = null
+  const keepWarm = Math.max(3 * ttlMs, 20_000)
+
+  const refresh = () => {
     if (!inflight) {
       inflight = load()
         .then((v) => {
           value = v
           at = Date.now()
+          failures = 0
+          retryAt = 0
           return v
         })
         .catch((err) => {
-          console.warn(new Date().toISOString(), err.message)
-          if (value) return { ...value, stale: true }
+          failures++
+          retryAt = Date.now() + Math.min(60_000, 2000 * 2 ** (failures - 1))
+          console.warn(new Date().toISOString(), `${name}: ${err.message} (attempt ${failures})`)
           throw err
         })
         .finally(() => (inflight = null))
     }
     return inflight
   }
+  const schedule = () => {
+    if (timer) return
+    timer = setTimeout(() => {
+      timer = null
+      if (Date.now() - lastAsked > keepWarm) return // nobody is watching
+      refresh().catch(() => {})
+      schedule()
+    }, Math.max(ttlMs, retryAt - Date.now()))
+    timer.unref()
+  }
+
+  const get = async () => {
+    lastAsked = Date.now()
+    schedule()
+    if (value) {
+      if (Date.now() - at >= ttlMs && Date.now() >= retryAt) refresh().catch(() => {})
+      return value
+    }
+    if (Date.now() < retryAt) throw new Error(`${name} is unavailable, retrying shortly`)
+    return refresh()
+  }
+  get.age = () => (at ? (Date.now() - at) / 1000 : 0) // seconds since the value on hand was fetched
+  get.stale = () => at > 0 && Date.now() - at > Math.max(4 * ttlMs, 30_000)
+  return get
 }
+
+// A simple allowance: `perMinute` on average, `burst` at once. Used per
+// visitor for the API and overall for lookups sent on to other services.
+const buckets = new Map()
+function allow(key, perMinute, burst) {
+  const now = Date.now()
+  const b = buckets.get(key) || { tokens: burst, at: now }
+  b.tokens = Math.min(burst, b.tokens + ((now - b.at) / 60_000) * perMinute)
+  b.at = now
+  buckets.set(key, b)
+  if (b.tokens < 1) return false
+  b.tokens--
+  return true
+}
+setInterval(() => {
+  const old = Date.now() - 10 * 60_000
+  for (const [k, b] of buckets) if (b.at < old) buckets.delete(k)
+}, 60_000).unref()
 
 async function getJson(url) {
   const res = await fetch(url, {
@@ -60,7 +119,7 @@ async function getJson(url) {
 
 // ---- data sources ------------------------------------------------------------
 
-const aircraft = cached(2000, async () => {
+const aircraft = cached('aircraft', 2000, async () => {
   const data = await getJson(`https://opendata.adsb.fi/api/v2/lat/${ARP.lat}/lon/${ARP.lon}/dist/${AIRPORT.trafficRadiusNm}`)
   const list = []
   for (const a of data.aircraft || []) {
@@ -125,7 +184,7 @@ function demoTraffic(now) {
   return out
 }
 
-const trains = cached(30_000, async () => {
+const trains = cached('trains', 30_000, async () => {
   const results = await Promise.allSettled(
     TFL_STOPS.map(async (stop) => {
       const arrivals = await getJson(`https://api.tfl.gov.uk/StopPoint/${stop.id}/Arrivals`)
@@ -147,7 +206,7 @@ const trains = cached(30_000, async () => {
   return { fetched: new Date().toISOString(), arrivals: all }
 })
 
-const weather = cached(10 * 60_000, async () => {
+const weather = cached('weather', 10 * 60_000, async () => {
   const [m] = await getJson(`https://aviationweather.gov/api/data/metar?ids=${AIRPORT.icao}&format=json`)
   if (!m) throw new Error('no METAR')
   return {
@@ -166,26 +225,95 @@ const weather = cached(10 * 60_000, async () => {
   }
 })
 
+// ---- flight routes ---------------------------------------------------------
+
+// callsign → { at, ttl, value }. Answers are kept for six hours and saved to
+// disk, so a restart does not have to ask for them all again.
 const routeCache = new Map()
-async function route(callsign) {
+const routeLookups = new Map() // callsign → lookup in progress
+const ROUTE_FILE = join(ROOT, '.cache', 'routes.json')
+const ROUTE_TTL = 6 * 3600_000
+let routesDirty = false
+
+const knownRoute = (callsign) => {
   const hit = routeCache.get(callsign)
-  if (hit && Date.now() - hit.at < hit.ttl) return hit.value
-  let value = null
-  let ttl = 6 * 3600_000
-  try {
-    const data = await getJson(`https://api.adsbdb.com/v0/callsign/${encodeURIComponent(callsign)}`)
-    const r = data?.response?.flightroute
-    if (r) {
-      const pick = (p) => p && { iata: p.iata_code, icao: p.icao_code, name: p.name, city: p.municipality, country: p.country_name }
-      value = { airline: r.airline?.name || null, origin: pick(r.origin), destination: pick(r.destination) }
+  return hit && Date.now() - hit.at < hit.ttl ? hit : null
+}
+
+// The usual route of a callsign: { airline, origin, destination }, null when
+// there is none on record, or undefined when it could not be looked up now.
+function route(callsign) {
+  const hit = knownRoute(callsign)
+  if (hit) return Promise.resolve(hit.value)
+  if (routeLookups.has(callsign)) return routeLookups.get(callsign)
+  // every visitor together may send only so many lookups on to adsbdb
+  if (!allow('adsbdb', 60, 30)) return Promise.resolve(undefined)
+  const lookup = (async () => {
+    let value = null
+    let ttl = ROUTE_TTL
+    try {
+      const res = await fetch(`https://api.adsbdb.com/v0/callsign/${encodeURIComponent(callsign)}`, {
+        headers: { 'user-agent': UA, accept: 'application/json' },
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (res.ok) {
+        const r = (await res.json())?.response?.flightroute
+        if (r) {
+          const pick = (p) => p && { iata: p.iata_code, icao: p.icao_code, name: p.name, city: p.municipality, country: p.country_name }
+          value = { airline: r.airline?.name || null, origin: pick(r.origin), destination: pick(r.destination) }
+        }
+      } else if (res.status !== 404) throw new Error(`HTTP ${res.status}`) // 404: no such callsign on record
+    } catch {
+      ttl = 10 * 60_000 // could not ask: say "unknown" for now and try again later
     }
+    routeCache.set(callsign, { at: Date.now(), ttl, value })
+    if (routeCache.size > 5000) routeCache.delete(routeCache.keys().next().value)
+    if (ttl === ROUTE_TTL) routesDirty = true
+    return value
+  })().finally(() => routeLookups.delete(callsign))
+  routeLookups.set(callsign, lookup)
+  return lookup
+}
+
+// Looks up several callsigns, a few at a time.
+async function routes(callsigns, atOnce = 4) {
+  const todo = [...new Set(callsigns)]
+  await Promise.all(Array.from({ length: Math.min(atOnce, todo.length) }, async () => {
+    while (todo.length) await route(todo.shift())
+  }))
+}
+
+const routesToSave = () => JSON.stringify([...routeCache].filter(([, e]) => e.ttl === ROUTE_TTL && Date.now() - e.at < e.ttl))
+async function loadRoutes() {
+  try {
+    for (const [cs, e] of JSON.parse(await readFile(ROUTE_FILE, 'utf8'))) if (Date.now() - e.at < e.ttl) routeCache.set(cs, e)
+    console.log(`routes: ${routeCache.size} loaded from disk`)
   } catch {
-    // unknown callsign or upstream failure: answer "no route", but ask again soon
-    ttl = 10 * 60_000
+    // no saved routes yet
   }
-  routeCache.set(callsign, { at: Date.now(), ttl, value })
-  if (routeCache.size > 5000) routeCache.delete(routeCache.keys().next().value)
-  return value
+}
+async function saveRoutes() {
+  if (!routesDirty) return
+  routesDirty = false
+  try {
+    await mkdir(join(ROOT, '.cache'), { recursive: true })
+    await writeFile(ROUTE_FILE + '.tmp', routesToSave())
+    await rename(ROUTE_FILE + '.tmp', ROUTE_FILE)
+  } catch (err) {
+    console.warn('routes: could not save:', err.message)
+  }
+}
+setInterval(saveRoutes, 30_000).unref()
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    try {
+      mkdirSync(join(ROOT, '.cache'), { recursive: true })
+      writeFileSync(ROUTE_FILE, routesToSave())
+    } catch {
+      // nothing more to be done on the way out
+    }
+    process.exit(0)
+  })
 }
 
 // Inbound flights: aircraft within 120 nm that are heading our way and whose
@@ -193,9 +321,11 @@ async function route(callsign) {
 // cached and rationed, so the list fills in over the first minute or two.
 const HOME_CARRIERS = new Set(['CFE', 'BAW', 'KLC', 'KLM', 'SWR', 'CLH', 'DLH', 'LGL', 'ITY', 'EIN', 'LOG', 'OAW', 'LOT', 'AUR', 'SUS', 'TAP', 'AEE'])
 const M_LON = 111_320 * Math.cos((ARP.lat * Math.PI) / 180)
+const airborneSince = new Map() // hex → when it was first seen in the air after being on the ground here
+const DEMO_DESTINATIONS = { CFE31V: ['EDI', 'Edinburgh'], CLH5KA: ['FRA', 'Frankfurt'], OAW83K: ['ZRH', 'Zurich'], CFE21P: ['AMS', 'Amsterdam'], SWR45K: ['GVA', 'Geneva'], KLC70M: ['AMS', 'Amsterdam'] }
 const DEMO_ORIGINS = { CFE8478: ['EDI', 'Edinburgh'], KLC987: ['AMS', 'Amsterdam'], SWR46Z: ['ZRH', 'Zurich'], LGL4593: ['LUX', 'Luxembourg'] }
 
-const arrivals = cached(15_000, async () => {
+const arrivals = cached('arrivals', 15_000, async () => {
   const data = await getJson(`https://opendata.adsb.fi/api/v2/lat/${ARP.lat}/lon/${ARP.lon}/dist/120`)
   const candidates = []
   for (const a of data.aircraft || []) {
@@ -213,16 +343,29 @@ const arrivals = cached(15_000, async () => {
     candidates.push({ cs, a, alt, nm, home: HOME_CARRIERS.has(cs.slice(0, 3)) })
   }
   candidates.sort((p, q) => q.home - p.home || p.nm - q.nm)
+  // Departure candidates: aircraft on the ground here, or just airborne.
+  const out = []
+  for (const a of [...(data.aircraft || []), ...(process.env.DEMO ? demoTraffic(data.now).map((d) => ({ ...d, alt_baro: d.ground ? 'ground' : d.alt, t: d.type, baro_rate: d.vrate })) : [])]) {
+    const cs = (a.flight || '').trim()
+    if (!/^[A-Z]{3}\d/.test(cs) || a.lat == null) continue
+    const nm = Math.hypot((ARP.lon - a.lon) * M_LON, (ARP.lat - a.lat) * 111_320) / 1852
+    const ground = a.alt_baro === 'ground'
+    const alt = ground ? 0 : typeof a.alt_baro === 'number' ? a.alt_baro : a.alt_geom ?? 99999
+    if (ground ? nm > 1.5 : nm > 30 || alt > 16000) continue
+    out.push({ cs, a, nm, ground, alt })
+  }
+  out.sort((p, q) => q.ground - p.ground || p.nm - q.nm)
+
+  // Ask for the routes not yet known, a ration per pass and several at once.
+  const isDemo = (cs) => process.env.DEMO && DEMO_DESTINATIONS[cs]
+  const unknown = (list) => list.map((c) => c.cs).filter((cs) => !knownRoute(cs) && !isDemo(cs))
+  await routes([...unknown(candidates).slice(0, 8), ...unknown(out).slice(0, 6)])
+
   const list = []
-  let lookups = 0
   for (const c of candidates) {
-    const hit = routeCache.get(c.cs)
-    let r
-    if (hit && Date.now() - hit.at < hit.ttl) r = hit.value
-    else if (lookups < 8) {
-      lookups++
-      r = await route(c.cs)
-    } else continue
+    const hit = knownRoute(c.cs)
+    if (!hit) continue
+    const r = hit.value
     if (r?.destination?.icao !== AIRPORT.icao || r.origin?.icao === AIRPORT.icao) continue
     if (c.nm < 30 && (c.a.baro_rate ?? 0) > 500) continue // climbing out: a departure
     const gs = Math.max(c.a.gs || 0, 140)
@@ -247,7 +390,39 @@ const arrivals = cached(15_000, async () => {
     }
   }
   list.sort((p, q) => p.eta - q.eta)
-  return { fetched: new Date().toISOString(), pending: candidates.length > 0 && lookups >= 8, arrivals: list.slice(0, 10) }
+
+  // Departures: those of the candidates whose usual route starts here.
+  const departures = []
+  const nowS = Date.now() / 1000
+  for (const c of out) {
+    const demo = isDemo(c.cs)
+    const hit = knownRoute(c.cs)
+    if (!demo && !hit) continue
+    const r = demo ? { airline: null, origin: { icao: AIRPORT.icao }, destination: { iata: demo[0], city: demo[1] } } : hit.value
+    if (r?.origin?.icao !== AIRPORT.icao) continue
+    let status, rank, since = null
+    if (c.ground) {
+      airborneSince.delete(c.a.hex)
+      const gs = c.a.gs ?? 0
+      ;[status, rank] = gs < 1 ? ['At stand', 3] : gs < 35 ? ['Taxiing', 2] : ['Taking off', 1]
+    } else {
+      // only an aircraft seen leaving the ground here counts: one first seen
+      // already high up may be on some other leg
+      if (!airborneSince.has(c.a.hex)) {
+        if (c.alt > 4000) continue
+        airborneSince.set(c.a.hex, nowS)
+      }
+      since = Math.round((nowS - airborneSince.get(c.a.hex)) / 60)
+      if (since > 12) continue
+      status = since < 1 ? 'Airborne' : `Departed ${since} min ago`
+      rank = 4
+    }
+    departures.push({ hex: c.a.hex, flight: c.cs, airline: r.airline, destination: r.destination ? { code: r.destination.iata || r.destination.icao, city: r.destination.city || r.destination.name } : null, type: c.a.t || null, status, rank, since })
+  }
+  for (const [hex, t] of airborneSince) if (nowS - t > 1800) airborneSince.delete(hex)
+  departures.sort((p, q) => p.rank - q.rank || (p.since ?? 0) - (q.since ?? 0))
+
+  return { fetched: new Date().toISOString(), pending: unknown(candidates).length > 0, arrivals: list.slice(0, 10), departures: departures.slice(0, 8) }
 })
 
 // ---- http ---------------------------------------------------------------------
@@ -268,22 +443,105 @@ function send(res, status, body, type = 'application/json', extra = {}) {
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body))
 }
 
-async function api(path, res) {
+// ---- compression -------------------------------------------------------------
+
+const gzipAsync = promisify(gzip)
+const brotliAsync = promisify(brotliCompress)
+const accepted = (req) => {
+  const h = req.headers['accept-encoding'] || ''
+  return /\bbr\b/.test(h) ? 'br' : /\bgzip\b/.test(h) ? 'gzip' : null
+}
+// Runs on zlib's own threads, so the server keeps answering meanwhile.
+const compress = (buf, encoding, quality) =>
+  encoding === 'br'
+    ? brotliAsync(buf, { params: { [zlib.BROTLI_PARAM_QUALITY]: quality, [zlib.BROTLI_PARAM_SIZE_HINT]: buf.length } })
+    : gzipAsync(buf, { level: 6 })
+
+// A JSON answer is serialised and compressed once per value, however many visitors ask for it.
+const bodies = new WeakMap()
+async function sendJson(req, res, value, headers = {}) {
+  let b = bodies.get(value)
+  if (!b) bodies.set(value, (b = { raw: Buffer.from(JSON.stringify(value)) }))
+  const encoding = b.raw.length >= 1024 ? accepted(req) : null
+  let body = b.raw
+  if (encoding) {
+    body = await (b[encoding] ||= compress(b.raw, encoding, 4))
+    headers['content-encoding'] = encoding
+  }
+  send(res, 200, body, 'application/json', { vary: 'accept-encoding', ...headers })
+}
+
+// ---- api ---------------------------------------------------------------------
+
+const clientOf = (req) => (process.env.TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || '?'
+
+async function api(path, req, res) {
+  const who = clientOf(req)
+  // a page polls about 35 times a minute; this leaves room for several tabs
+  if (!allow('api ' + who, 240, 80)) return send(res, 429, { error: 'too many requests' }, undefined, { 'retry-after': '10' })
   try {
-    if (path === '/api/aircraft') return send(res, 200, await aircraft(), undefined, { 'cache-control': 'no-store' })
-    if (path === '/api/arrivals') return send(res, 200, await arrivals(), undefined, { 'cache-control': 'max-age=10' })
-    if (path === '/api/trains') return send(res, 200, await trains(), undefined, { 'cache-control': 'max-age=15' })
-    if (path === '/api/weather') return send(res, 200, await weather(), undefined, { 'cache-control': 'max-age=300' })
+    const sources = { '/api/aircraft': [aircraft, 'no-store'], '/api/arrivals': [arrivals, 'max-age=10'], '/api/trains': [trains, 'max-age=15'], '/api/weather': [weather, 'max-age=300'] }
+    const source = sources[path]
+    if (source) {
+      const [get, cache] = source
+      const value = await get()
+      // how old the data is, so the page can place moving things correctly
+      const headers = { 'cache-control': cache, 'x-data-age': get.age().toFixed(2) }
+      if (get.stale()) headers['x-data-stale'] = '1'
+      return sendJson(req, res, value, headers)
+    }
     const m = path.match(/^\/api\/route\/([A-Z0-9]{2,8})$/i)
-    if (m) return send(res, 200, { route: await route(m[1].toUpperCase()) }, undefined, { 'cache-control': 'max-age=3600' })
+    if (m) {
+      if (!allow('route ' + who, 30, 15)) return send(res, 429, { error: 'too many requests' }, undefined, { 'retry-after': '20' })
+      const value = await route(m[1].toUpperCase())
+      // undefined: not looked up this time, so the page may ask again later
+      return send(res, 200, { route: value ?? null }, undefined, { 'cache-control': value === undefined ? 'no-store' : 'max-age=3600' })
+    }
     send(res, 404, { error: 'not found' })
   } catch (err) {
     send(res, 502, { error: err.message })
   }
 }
 
+// ---- static files ------------------------------------------------------------
+
 const DATA = join(ROOT, 'data')
-const gzipCache = new Map() // path → { mtimeMs, body }
+const packed = new Map() // "path|encoding" → { mtimeMs, body: Promise, done }
+const COMPRESSIBLE = /^(text|application\/json|image\/svg)/
+
+// The compressed form of a file, made once per version of the file.
+function pack(full, mtimeMs, encoding) {
+  const key = `${full}|${encoding}`
+  let hit = packed.get(key)
+  if (!hit || hit.mtimeMs !== mtimeMs) {
+    hit = { mtimeMs, done: false, body: readFile(full).then((buf) => compress(buf, encoding, 11)) }
+    hit.body.then(() => (hit.done = true), () => packed.delete(key))
+    packed.set(key, hit)
+  }
+  return hit
+}
+
+// Compress everything up front, so the first visitor does not wait for it.
+async function warmUp() {
+  const walk = async (dir) => {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, e.name)
+      if (e.isDirectory()) await walk(full)
+      else if (COMPRESSIBLE.test(TYPES[extname(full)] || '')) {
+        const s = await stat(full)
+        if (s.size < 1024) continue
+        await pack(full, s.mtimeMs, 'gzip').body
+        pack(full, s.mtimeMs, 'br') // the slow one: left to finish in the background
+      }
+    }
+  }
+  try {
+    await walk(PUBLIC)
+    await walk(DATA)
+  } catch (err) {
+    console.warn('warm-up:', err.message)
+  }
+}
 
 async function file(path, req, res) {
   // Only two trees are served: public/ at the root and data/ under /data/.
@@ -305,15 +563,12 @@ async function file(path, req, res) {
     }
     const headers = { 'cache-control': 'no-cache', 'last-modified': stamp }
     let body
-    const compressible = /^(text|application\/json|image\/svg)/.test(type)
-    if (compressible && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
-      const hit = gzipCache.get(full)
-      if (hit && hit.mtimeMs === s.mtimeMs) body = hit.body
-      else {
-        body = gzipSync(await readFile(full))
-        gzipCache.set(full, { mtimeMs: s.mtimeMs, body })
-      }
-      headers['content-encoding'] = 'gzip'
+    let encoding = COMPRESSIBLE.test(type) && s.size >= 1024 ? accepted(req) : null
+    if (encoding) {
+      // brotli of a big file takes a while: until it is ready, gzip will do
+      if (encoding === 'br' && !pack(full, s.mtimeMs, 'br').done) encoding = 'gzip'
+      body = await pack(full, s.mtimeMs, encoding).body
+      headers['content-encoding'] = encoding
       headers.vary = 'accept-encoding'
     } else body = await readFile(full)
     send(res, 200, body, type, headers)
@@ -330,6 +585,10 @@ createServer((req, res) => {
     return send(res, 400, 'bad request', 'text/plain') // malformed escape such as "/%"
   }
   if (path.includes('\0')) return send(res, 400, 'bad request', 'text/plain')
-  if (path.startsWith('/api/')) return api(path, res)
+  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'method not allowed', 'text/plain', { allow: 'GET, HEAD' })
+  if (path.startsWith('/api/')) return api(path, req, res)
   return file(path, req, res)
 }).listen(PORT, () => console.log(`${AIRPORT.title} → http://localhost:${PORT}`))
+
+loadRoutes()
+warmUp()

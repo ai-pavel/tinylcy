@@ -4,7 +4,7 @@ import { Fleet } from './aircraft.js'
 import { AIRLINES, liveryOf } from './airlines.js'
 import { RunwayOps } from './ops.js'
 import { WeatherFx, nightFactor, skyTint, sunPosition } from './sky.js'
-import { loadTextures } from './textures.js'
+import { TileLayer } from './tiles.js'
 import { AIRPORT } from './airport.js'
 import { Occlusion } from './occlusion.js'
 import { GroundTraffic } from './vehicles.js'
@@ -17,12 +17,8 @@ const cam = new Camera()
 const fleet = new Fleet()
 const weatherFx = new WeatherFx()
 
-const staticCanvas = document.createElement('canvas')
-const staticCtx = staticCanvas.getContext('2d')
-const lightsCanvas = document.createElement('canvas')
-const lightsCtx = lightsCanvas.getContext('2d')
-
 let map = null
+let tiles = null // the painted map: tiles made by a worker
 let occlusion = null
 let traffic = null
 let rail = null
@@ -39,10 +35,9 @@ const clean = new URLSearchParams(location.search).has('clean')
 if (clean) document.body.classList.add('clean')
 let wanted = (new URLSearchParams(location.search).get('flight') || '').toUpperCase() || null
 
-// Static layer bookkeeping: what view it was rendered for.
-const rendered = { cx: 0, cy: 0, scale: 0, angle: NaN, w: 0, h: 0, margin: 0, lights: false, sunKey: '' }
 let sun = { sx: -0.57, sy: -0.82, el: 0.66, strength: 1, key: '' }
 let lastZoomAt = 0
+let pendingAngle = null // a turn that has been asked for and is being painted in the background
 
 const nowSec = () => Date.now() / 1000
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v))
@@ -77,23 +72,24 @@ function fitView() {
 async function boot() {
   resize()
   fitView()
-  const data = await fetch(`/data/${AIRPORT.mapFile}`).then((r) => r.json())
+  const mapUrl = `/data/${AIRPORT.mapFile}`
+  const data = await fetch(mapUrl).then((r) => r.json())
   map = new MapLayer(data)
   Object.assign(WORLD, map.rim)
-  map.lightLimit = { cx: WORLD.cx, cy: WORLD.cy, rx: WORLD.rx * 0.7, ry: WORLD.ry * 0.7 }
+  const loaded = () => {
+    $('loading')?.classList.add('done')
+    setTimeout(() => $('loading')?.remove(), 500)
+  }
+  // ?worker=0 paints the map on the page itself, as browsers without worker canvases do
+  tiles = new TileLayer({ mapUrl, data, map, bounds: map.bounds, useWorker: new URLSearchParams(location.search).get('worker') !== '0', onFirstPaint: loaded })
+  setTimeout(loaded, 8000) // never leave the loading screen up for good
   ops = new RunwayOps(map.runways)
   fleet.stands = map.stands
   occlusion = new Occlusion(map)
   fleet.occlusion = occlusion
   traffic = new GroundTraffic(map)
-  loadTextures().then((textures) => {
-    map.textures = textures
-    rendered.angle = NaN // redraw the static layer with them
-  })
   stations = buildStations(map.stations)
   rail = new RailTraffic(map, stations, AIRPORT.railLine)
-  $('loading').classList.add('done')
-  setTimeout(() => $('loading').remove(), 500)
 
   pollAircraft()
   pollTrains()
@@ -125,7 +121,8 @@ async function pollAircraft() {
     const res = await fetch('/api/aircraft', { cache: 'no-store' })
     if (!res.ok) throw new Error(res.status)
     const data = await res.json()
-    fleet.update(data, nowSec())
+    // the server says how old its data is; positions are dated accordingly
+    fleet.update(data, nowSec() - (Number(res.headers.get('x-data-age')) || 0))
     if (wanted) {
       // deep link: ?flight=BAW117 (callsign, registration or hex) selects and follows it
       const p = [...fleet.planes.values()].find((p) => [p.info.flight, p.info.reg, p.hex].some((v) => v && v.toUpperCase() === wanted))
@@ -156,17 +153,32 @@ async function pollTrains() {
 }
 
 let arrivals = []
+let departures = []
 async function pollArrivals() {
   try {
     const data = await fetch('/api/arrivals').then((r) => r.json())
     if (data.arrivals) {
       arrivals = data.arrivals
+      departures = data.departures || []
       renderArrivals(data.pending)
+      renderDepartures()
     }
   } catch (err) {
     console.warn('arrivals', err)
   }
   setTimeout(pollArrivals, document.hidden ? 60000 : 15000)
+}
+
+function renderDepartures() {
+  const rows = departures.slice(0, 5).map((a) => {
+    const lv = liveryOf(a.flight, a.hex)
+    const onMap = fleet.planes.has(a.hex)
+    const to = a.destination ? `${escapeHtml(a.destination.city || a.destination.code)} (${escapeHtml(a.destination.code)})` : 'Destination unknown'
+    const moving = a.status === 'Taxiing' || a.status === 'Taking off' || a.status === 'Airborne'
+    return `<div class="arrival${onMap ? '' : ' far'}${fleet.selected?.hex === a.hex ? ' selected' : ''}" data-hex="${escapeHtml(a.hex)}" title="${onMap ? 'Show on the map' : 'Already off the map'}"><span class="chip-tail" style="background:linear-gradient(135deg, ${lv.tail} 60%, ${lv.stripe || lv.accent || lv.tail} 60%)"></span><span class="flight">${escapeHtml(a.flight)}</span><span class="eta${moving ? ' now' : ''}">${escapeHtml(a.status)}</span><span class="from">${to}${a.type ? ' · ' + escapeHtml(a.type) : ''}</span></div>`
+  })
+  $('departure-list').innerHTML = rows.join('') || '<div class="train-row muted" style="margin-top:8px">No flights getting ready to leave</div>'
+  $('departures-updated').textContent = departures.length ? 'live' : ''
 }
 
 function renderArrivals(pending) {
@@ -234,22 +246,23 @@ function draw(t) {
   sun = sunLight(elevation, azimuth)
   fleet.sun = { sx: sun.sx, sy: sun.sy, reach: Math.min(1 / Math.tan(Math.max(0.2, sun.el)), 2.4), strength: sun.strength }
 
-  ensureStatic(night > 0.02)
-
   const W = cam.width
   const H = cam.height
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.fillStyle = '#8fa46a'
   ctx.fillRect(0, 0, W, H)
 
-  // static map (scaled while a zoom gesture is in progress)
-  const ratio = cam.scale / rendered.scale
-  const C = cam.project(rendered.cx, rendered.cy)
-  const sw = rendered.w + 2 * rendered.margin
-  const sh = rendered.h + 2 * rendered.margin
-  const dx = C[0] - (sw / 2) * ratio
-  const dy = C[1] - (sh / 2) * ratio
-  ctx.drawImage(staticCanvas, dx, dy, sw * ratio, sh * ratio)
+  // The painted map. While the view is being zoomed or turned the tiles on
+  // hand are shown stretched or turned to fit; new ones are asked for once it settles.
+  const gesture = performance.now() - lastZoomAt < 160
+  // tiles are prepared for the view being turned to, and shown for the current one
+  const aim = pendingAngle == null ? cam : Object.assign(new Camera(), cam, { angle: pendingAngle })
+  tiles.update(aim, sun, night > 0.02, dpr, gesture)
+  if (pendingAngle != null && tiles.level?.complete && tiles.level.angle === pendingAngle) {
+    cam.angle = pendingAngle
+    pendingAngle = null
+  }
+  tiles.draw(ctx, cam, 'day')
 
   if (!clean) {
     drawCloudBank(now)
@@ -265,10 +278,10 @@ function draw(t) {
     ctx.globalAlpha = 1
     ctx.globalCompositeOperation = 'source-over'
   }
-  if (night > 0.02 && rendered.lights) {
+  if (night > 0.02) {
     ctx.globalAlpha = night
     ctx.globalCompositeOperation = 'lighter'
-    ctx.drawImage(lightsCanvas, dx, dy, sw * ratio, sh * ratio)
+    tiles.draw(ctx, cam, 'lights')
     ctx.globalCompositeOperation = 'source-over'
     ctx.globalAlpha = 1
   }
@@ -292,48 +305,8 @@ function draw(t) {
     uiTick = now
     renderStats()
     renderPlaneCard()
+    syncTrainRow()
   }
-}
-
-function ensureStatic(wantLights) {
-  const W = cam.width
-  const H = cam.height
-  const margin = Math.round(Math.max(W, H) * 0.25)
-  const C = cam.project(rendered.cx, rendered.cy)
-  const off = Math.max(Math.abs(C[0] - W / 2), Math.abs(C[1] - H / 2))
-  const zooming = performance.now() - lastZoomAt < 160
-  const scaleChanged = Math.abs(cam.scale / rendered.scale - 1) > 1e-6
-  const need =
-    rendered.angle !== cam.angle ||
-    rendered.w !== W ||
-    rendered.h !== H ||
-    (scaleChanged && !zooming) ||
-    (scaleChanged && Math.abs(cam.scale / rendered.scale - 1) > 0.6) ||
-    off > margin * 0.85 ||
-    rendered.sunKey !== sun.key ||
-    (wantLights && !rendered.lights)
-  if (!need) return
-
-  const off2 = new Camera()
-  Object.assign(off2, { cx: cam.cx, cy: cam.cy, scale: cam.scale, angle: cam.angle, width: W + 2 * margin, height: H + 2 * margin })
-  const pw = Math.round(off2.width * dpr)
-  const ph = Math.round(off2.height * dpr)
-  if (staticCanvas.width !== pw || staticCanvas.height !== ph) {
-    staticCanvas.width = pw
-    staticCanvas.height = ph
-  }
-  const t0 = performance.now()
-  map.render(staticCtx, off2, dpr, sun)
-  window.__tiny.renderMs = performance.now() - t0
-  window.__tiny.stats = map.stats
-  if (wantLights) {
-    if (lightsCanvas.width !== pw || lightsCanvas.height !== ph) {
-      lightsCanvas.width = pw
-      lightsCanvas.height = ph
-    }
-    map.renderLights(lightsCtx, off2, dpr)
-  }
-  Object.assign(rendered, { cx: cam.cx, cy: cam.cy, scale: cam.scale, angle: cam.angle, w: W, h: H, margin, lights: wantLights, sunKey: sun.key })
 }
 
 // The real sun drives shadows and wall shading while it is usefully high;
@@ -544,8 +517,9 @@ function renderTrains() {
     for (const r of sorted) {
       const first = r.etas[0] < 45
       const etas = `<span class="eta${first ? ' now' : ''}">${r.etas.map((s) => (s < 45 ? 'due' : Math.round(s / 60) + ' min')).join(', ')}</span>`
+      const picked = trainRowKey === `${key}|${r.towards}`
       html.push(
-        `<div class="train-row"><span class="line-pill ${escapeHtml(r.line)}">${escapeHtml(AIRPORT.lines[r.line] || r.line)}</span><span class="towards">${escapeHtml(r.towards || '—')}</span>${etas}</div>`,
+        `<div class="train-row${picked ? ' selected' : ''}"><span class="line-pill ${escapeHtml(r.line)}">${escapeHtml(AIRPORT.lines[r.line] || r.line)}</span><span class="towards">${escapeHtml(r.towards || '—')}</span>${etas}</div>`,
       )
     }
     html.push('</div>')
@@ -605,6 +579,26 @@ function renderPlaneCard() {
     routeFor = null
     $('pc-route').innerHTML = ''
   }
+}
+
+// Selecting a train opens the Trains panel and marks its row: the service
+// towards its destination at the station it reaches next.
+let trainRowKey = null
+function selectTrain(t) {
+  if (!rail || rail.selected === t) return
+  rail.selected = t
+  if (t) setPanel('trains', false)
+  trainRowKey = undefined // force the panel to redraw, with or without a marked row
+  syncTrainRow()
+}
+function syncTrainRow() {
+  const t = rail?.selected
+  if (t && t.dead) return selectTrain(null)
+  const key = t && t.next ? `${t.next.station}|${t.towards}` : t ? 'leaving' : null
+  if (key === trainRowKey) return
+  trainRowKey = key
+  renderTrains()
+  document.querySelector('.train-row.selected')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
 }
 
 function select(p) {
@@ -719,7 +713,7 @@ canvas.addEventListener('pointerup', endPointer)
 canvas.addEventListener('pointercancel', endPointer)
 
 function hover(e) {
-  const hit = fleet.pick(e.clientX, e.clientY) || stationAt(e.clientX, e.clientY)
+  const hit = fleet.pick(e.clientX, e.clientY) || rail?.pick(e.clientX, e.clientY) || stationAt(e.clientX, e.clientY)
   canvas.classList.toggle('pointer', !!hit)
 }
 
@@ -730,9 +724,17 @@ function stationAt(x, y) {
 function click(x, y) {
   const p = fleet.pick(x, y)
   if (p) {
+    selectTrain(null)
     select(p)
     return
   }
+  const train = rail.pick(x, y)
+  if (train) {
+    select(null)
+    selectTrain(train)
+    return
+  }
+  selectTrain(null)
   const s = stationAt(x, y)
   if (s) {
     selectedStation = selectedStation === s.key ? null : s.key
@@ -768,8 +770,11 @@ function zoomAt(px, py, k) {
   lastZoomAt = performance.now()
 }
 
+// Turns the view. The map for the new angle is painted in the background
+// first; the view then switches to it in one step. Repeated presses add up.
 function rotate(deg) {
-  cam.angle = (cam.angle + (deg * Math.PI) / 180 + Math.PI * 2) % (Math.PI * 2)
+  const full = Math.PI * 2
+  pendingAngle = ((((pendingAngle ?? cam.angle) + (deg * Math.PI) / 180) % full) + full) % full
 }
 
 function cycleTime() {
@@ -784,7 +789,7 @@ function toggleLabels() {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.target.closest('input, textarea') || e.metaKey || e.ctrlKey) return
+  if (e.target.closest?.('input, textarea') || e.metaKey || e.ctrlKey) return
   const c = { x: cam.width / 2, y: cam.height / 2 }
   if (e.key === '+' || e.key === '=') zoomAt(c.x, c.y, 1.25)
   else if (e.key === '-' || e.key === '_') zoomAt(c.x, c.y, 0.8)
@@ -793,7 +798,10 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'l' || e.key === 'L') toggleLabels()
   else if (e.key === 'n' || e.key === 'N') cycleTime()
   else if ((e.key === 'f' || e.key === 'F') && fleet.selected) follow = !follow
-  else if (e.key === 'Escape') select(null)
+  else if (e.key === 'Escape') {
+    select(null)
+    selectTrain(null)
+  }
   else return
   e.preventDefault()
 })
@@ -823,7 +831,7 @@ function setPanel(id, collapsed, remember = false) {
     }
   }
 }
-for (const [id, byDefault] of [['arrivals', window.innerWidth < 640], ['trains', true]]) {
+for (const [id, byDefault] of [['arrivals', window.innerWidth < 640], ['departures', window.innerWidth < 640], ['trains', true]]) {
   let saved = null
   try {
     saved = localStorage.getItem(`tiny.panel.${id}`)
@@ -833,13 +841,15 @@ for (const [id, byDefault] of [['arrivals', window.innerWidth < 640], ['trains',
   setPanel(id, saved == null ? byDefault : saved === '1')
   $(id + '-toggle').onclick = () => setPanel(id, !$(id).classList.contains('collapsed'), true)
 }
-$('arrival-list').onclick = (e) => {
+$('arrival-list').onclick = $('departure-list').onclick = (e) => {
   const row = e.target.closest('[data-hex]')
   const p = row && fleet.planes.get(row.dataset.hex)
   if (!p) return
+  selectTrain(null)
   select(p)
   follow = true
   renderArrivals()
+  renderDepartures()
 }
 $('open-about').onclick = () => $('about').showModal()
 $('open-collection').onclick = () => {
@@ -855,7 +865,16 @@ for (const d of document.querySelectorAll('dialog')) {
 window.addEventListener('resize', resize)
 
 // handle for debugging from the console / automated checks
-window.__tiny = { fleet, cam, renderMs: 0, get traffic() { return traffic }, get map() { return map }, get rail() { return rail } }
+window.__tiny = {
+  fleet,
+  cam,
+  get traffic() { return traffic },
+  get map() { return map },
+  get rail() { return rail },
+  get tiles() { return tiles },
+  // total painting time of the tiles for the current view, wherever they were painted
+  get renderMs() { return tiles ? tiles.stats.paintMs : 0 },
+}
 
 boot().catch((err) => {
   console.error(err)

@@ -41,7 +41,10 @@ export class GroundTraffic {
 
     // Airside service roads, split wherever two of them share a point so that
     // every junction is at a road end.
-    const raw = map.layers.service.filter((f) => f.pts.every(([x, y]) => inside(aero.pts, x, y)))
+    // ...but not the aisles of car parks, where they would drive through parked cars
+    const lots = map.layers.parking
+    const inLot = ([x, y]) => lots.some((l) => x >= l.bbox[0] && x <= l.bbox[2] && y >= l.bbox[1] && y <= l.bbox[3] && inside(l.pts, x, y))
+    const raw = map.layers.service.filter((f) => f.pts.every(([x, y]) => inside(aero.pts, x, y)) && !f.pts.some(inLot))
     const uses = new Map()
     for (const f of raw) for (const p of f.pts) uses.set(key(p), (uses.get(key(p)) || 0) + 1)
     for (const f of raw) {
@@ -175,6 +178,7 @@ function turnaround(p, cam, night, now) {
     out.push({ key: p.hex + 'cart' + i, x, y, r: 5, paint: (g) => {
       box(g, cam, x, y, fx, fy, -1.5, 1.5, 0.8, 0.35, 0.6, '#7d8793')
       box(g, cam, x, y, fx, fy, -1.3, 1.3, 0.7, 0.6, 1.5, ['#3f5f8a', '#8a4b3f', '#4d6b4a', '#6b6f78'][(seed + i) % 4])
+      wheels(g, cam, x, y, fx, fy, [-1, 1], 0.8, 0.25)
     } })
   }
   if (seed % 3 !== 0) add('fuel', 0.02 * L, -(fr + half * 0.45), fx, fy, 'fuel')
@@ -203,6 +207,9 @@ function drawVehicle(g, cam, x, y, hx, hy, kind, night, now, moving) {
   quad(g, cam, x + 0.5, y - 0.5, hx, hy, f0, f1, w + 0.2, 0)
   g.fill()
   for (const [a, b, wid, z0, z1, color] of spec.boxes) box(g, cam, x, y, hx, hy, a, b, wid, z0, z1, color)
+  // an axle near each end, and a third on the long vehicles
+  const axles = f1 - f0 > 7 ? [f0 + 1.1, f0 + 2.3, f1 - 1.3] : [f0 + 0.75, f1 - 0.75]
+  wheels(g, cam, x, y, hx, hy, axles, w, f1 - f0 > 7 ? 0.5 : kind === 'tug' ? 0.3 : 0.36)
   const top = Math.max(...spec.boxes.map((s) => s[4]))
   const glow = (f, z, color, r) => {
     const [sx, sy] = cam.project(x + hx * f, y + hy * f, z)
@@ -212,7 +219,11 @@ function drawVehicle(g, cam, x, y, hx, hy, kind, night, now, moving) {
     g.fillStyle = grad
     g.fillRect(sx - r, sy - r, r * 2, r * 2)
   }
-  if (spec.beacon && (now * 1.6 + x) % 1 < 0.35) glow(0, top + 0.2, `rgba(255,170,30,${0.6 + 0.4 * night})`, 3 + 4 * night)
+  // the roof beacon: an unlit amber dome by day, flashing only after dark
+  if (spec.beacon) {
+    box(g, cam, x, y, hx, hy, -0.2, 0.2, 0.2, top, top + 0.3, '#d98a1c')
+    if (night > 0.3 && (now * 1.6 + x) % 1 < 0.35) glow(0, top + 0.3, `rgba(255,170,30,${night})`, 3 + 4 * night)
+  }
   // headlights: two small lit lamps on the nose, no beam on the ground
   if (night > 0.3 && moving) for (const side of [-0.6, 0.6]) {
     const [sx, sy] = cam.project(x + hx * f1 + hy * side * w, y + hy * f1 - hx * side * w, 0.7)
@@ -223,6 +234,30 @@ function drawVehicle(g, cam, x, y, hx, hy, kind, night, now, moving) {
 }
 
 const Q = [[0, 0], [0, 0], [0, 0], [0, 0]]
+
+// Wheels on the side of a vehicle that faces the viewer: dark tyres with a
+// pale hub, at the given positions along its length. `w` is its half-width.
+export function wheels(g, cam, x, y, hx, hy, along, w, r = 0.36) {
+  const R = r * cam.scale * 0.92
+  if (R < 0.7) return
+  const rx = hy, ry = -hx
+  for (const side of [1, -1]) {
+    if (side * (rx * cam.sin + ry * cam.cos) >= 0) continue // far side: hidden by the body
+    for (const f of along) {
+      const [sx, sy] = cam.project(x + hx * f + rx * side * w, y + hy * f + ry * side * w, r)
+      g.fillStyle = '#17191d'
+      g.beginPath()
+      g.arc(sx, sy, R, 0, Math.PI * 2)
+      g.fill()
+      if (R > 1.6) {
+        g.fillStyle = '#9da3ab'
+        g.beginPath()
+        g.arc(sx, sy, R * 0.42, 0, Math.PI * 2)
+        g.fill()
+      }
+    }
+  }
+}
 
 // The rectangle f0..f1 along the heading, ±w across it, at height z.
 export function quad(g, cam, x, y, hx, hy, f0, f1, w, z) {

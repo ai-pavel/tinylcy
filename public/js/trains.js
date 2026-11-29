@@ -12,6 +12,7 @@ const BRAKE = 12 // seconds spent slowing into a station
 const DWELL = 25 // seconds stopped at a platform
 const SAME_TRAIN = 500 // predictions this close along the track are one train
 const CAR = 27, GAP = 1, CARS = 3
+const SLICE = 4.5 // a car is drawn in short pieces so it bends with the track and can be part-hidden
 
 const key = (p) => `${Math.round(p[0] * 5)},${Math.round(p[1] * 5)}`
 
@@ -152,8 +153,20 @@ export class RailTraffic {
     this.trains = []
     this.predictions = []
     this.serial = 0
+    this.selected = null
+    this.hits = []
     const ordered = line.order.map((k) => stations.find((s) => s.key === k)).filter(Boolean)
+    this.rim = map.rim
     this.tracks = ordered.length >= 2 ? buildTracks(map.layers.rail.filter((f) => f.light), ordered) : null
+    // stretches of each track that run inside a building, metre by metre
+    for (const track of this.tracks || []) {
+      if (track.hidden) continue
+      track.hidden = new Uint8Array(Math.ceil(track.len) + 1)
+      for (let d = 0; d < track.hidden.length; d++) {
+        const [x, y] = at(track, d)
+        if (map.inTunnel(x, y)) track.hidden[d] = 1
+      }
+    }
   }
 
   // arrivals: [{ station, towards, expected }] as served by /api/trains
@@ -176,7 +189,7 @@ export class RailTraffic {
         const wait = p.t - now
         if (wait < -DWELL) continue
         const run = wait <= 0 ? 0 : wait >= BRAKE ? LINE_SPEED * (wait - BRAKE / 2) : (LINE_SPEED * wait * wait) / (2 * BRAKE)
-        seen.push({ d: track.stops[p.station] - sign * run, wait, towards: p.towards })
+        seen.push({ d: track.stops[p.station] - sign * run, wait, towards: p.towards, station: p.station })
       }
       seen.sort((a, b) => a.d - b.d)
       // predictions close together are one train; the soonest stop speaks for it
@@ -202,10 +215,15 @@ export class RailTraffic {
         train.matched = true
         train.target = target
         train.towards = g.best.towards
+        // the stop this train reaches next, and in how many seconds
+        train.next = { station: g.best.station, wait: Math.max(0, g.best.wait) }
       }
       for (const t of mine) {
         // a train with no prediction left has passed its last station here: it runs on off the map
-        if (!t.matched) t.target = t.d + sign * LINE_SPEED * 2
+        if (!t.matched) {
+          t.target = t.d + sign * LINE_SPEED * 2
+          t.next = null
+        }
         const want = (t.target - t.d) * Math.min(1, dt * 1.5)
         t.d += Math.max(-22 * dt, Math.min(22 * dt, want))
         const gone = t.d < -60 || t.d > track.len + 60
@@ -217,37 +235,119 @@ export class RailTraffic {
   }
 
   draw(ctx, cam, night, occlusion) {
+    this.hits = []
     if (!this.tracks || cam.scale < 0.18) return
+    const pieces = []
     for (const t of this.trains) {
       const track = this.tracks[t.east ? 0 : 1]
       const sign = t.east ? 1 : -1
+      const perCar = Math.round(CAR / SLICE)
       for (let i = 0; i < CARS; i++) {
         // car 0 is the rear, the last one leads
-        const d = t.d + sign * (i - (CARS - 1) / 2) * (CAR + GAP)
-        if (d < 0 || d > track.len) continue
-        const [x, y, ux, uy] = at(track, d)
-        const [sx, sy] = cam.project(x, y)
-        if (sx < -80 || sy < -80 || sx > cam.width + 80 || sy > cam.height + 80) continue
-        const lead = i === (CARS - 1)
-        occlusion.draw(ctx, cam, `rail${t.id}-${i}`, x, y, 16, (g) => {
-          g.globalAlpha = t.alpha
-          drawCar(g, cam, x, y, ux * sign, uy * sign, night, lead)
-          g.globalAlpha = 1
-        })
+        const centre = t.d + sign * (i - (CARS - 1) / 2) * (CAR + GAP)
+        for (let k = 0; k < perCar; k++) {
+          const d = centre + sign * (k - (perCar - 1) / 2) * SLICE
+          if (d < 0 || d > track.len || track.hidden[Math.round(d)]) continue // off the map, or inside a building
+          const [x, y, ux, uy] = at(track, d)
+          const [sx, sy] = cam.project(x, y)
+          if (sx < -40 || sy < -40 || sx > cam.width + 40 || sy > cam.height + 40) continue
+          // trains fade out before the cloud bank at the edge of the map
+          const rim = this.rim
+          const f = Math.hypot((x - rim.cx) / rim.rx, (y - rim.cy) / rim.ry)
+          const clear = Math.min(1, (0.88 - f) / 0.1)
+          if (clear <= 0) continue
+          this.hits.push({ train: t, x: sx, y: sy - 2 * cam.scale })
+          pieces.push({ key: `rail${t.id}-${i}-${k}`, x, y, hx: ux * sign, hy: uy * sign, alpha: t.alpha * clear, picked: t === this.selected, lead: i === CARS - 1 && k === perCar - 1, end: k === 0 ? -1 : k === perCar - 1 ? 1 : 0, depth: cam.depth(x, y) })
+        }
       }
     }
+    pieces.sort((a, b) => b.depth - a.depth)
+    // the selected train is outlined: a thick red line round every piece first,
+    // which the train itself then covers except at its outer edge
+    for (const p of pieces) {
+      if (!p.picked) continue
+      occlusion.draw(ctx, cam, p.key + 'o', p.x, p.y, 6, (g) => {
+        g.globalAlpha = p.alpha
+        outlineSlice(g, cam, p)
+        g.globalAlpha = 1
+      })
+    }
+    for (const p of pieces) {
+      occlusion.draw(ctx, cam, p.key, p.x, p.y, 5, (g) => {
+        g.globalAlpha = p.alpha
+        drawSlice(g, cam, p, night)
+        g.globalAlpha = 1
+      })
+    }
+    // the selected train's label, shown even while it is inside a station
+    const t = this.selected
+    if (t && !t.dead) {
+      const [x, y] = at(this.tracks[t.east ? 0 : 1], t.d)
+      const [sx, sy] = cam.project(x, y, 3.6)
+      const text = `DLR → ${t.towards || '?'}`
+      ctx.font = 'italic 700 11px ui-rounded, system-ui, sans-serif'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.lineJoin = 'round'
+      ctx.lineWidth = 3
+      ctx.strokeStyle = 'rgba(110,20,10,0.9)'
+      ctx.strokeText(text, sx, sy - 16)
+      ctx.fillStyle = '#ffb0a0'
+      ctx.fillText(text, sx, sy - 16)
+    }
+  }
+
+  // The train under the screen point, if any.
+  pick(x, y) {
+    let best = null, bd = 16
+    for (const h of this.hits) {
+      const d = Math.hypot(h.x - x, h.y - y)
+      if (d < bd) {
+        bd = d
+        best = h.train
+      }
+    }
+    return best
   }
 }
 
-function drawCar(g, cam, x, y, hx, hy, night, lead) {
-  const h = CAR / 2
+// Strokes the outline of one piece of a train as seen on screen.
+function outlineSlice(g, cam, p) {
+  const { x, y, hx, hy } = p
+  const h = SLICE / 2 + 0.2
+  const pts = []
+  for (const f of [-h, h]) for (const r of [-1.36, 1.36]) for (const z of [0.5, 3.65]) pts.push(cam.project(x + hx * f + hy * r, y + hy * f - hx * r, z, [0, 0]))
+  // convex hull of the eight projected corners
+  pts.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+  const hull = []
+  for (const pass of [pts, pts.slice().reverse()]) {
+    const start = hull.length
+    for (const q of pass) {
+      while (hull.length - start >= 2 && cross(hull.at(-2), hull.at(-1), q) <= 0) hull.pop()
+      hull.push(q)
+    }
+    hull.pop()
+  }
+  g.beginPath()
+  hull.forEach((q, i) => (i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])))
+  g.closePath()
+  g.lineJoin = 'round'
+  g.lineWidth = 5
+  g.strokeStyle = '#ff3b24'
+  g.stroke()
+}
+
+function drawSlice(g, cam, p, night) {
+  const { x, y, hx, hy } = p
+  const h = SLICE / 2
   box(g, cam, x, y, hx, hy, -h, h, 1.35, 0.5, 1.9, '#c9202a') // lower body, DLR red
-  // window band: dark glass by day, lit saloon at night
+  // window band: dark glass by day, lit saloon at night; solid at the car ends
   const glass = night > 0.4 ? '#f3dfae' : '#22303f'
-  box(g, cam, x, y, hx, hy, -h + 0.6, h - 0.6, 1.36, 1.9, 2.9, glass)
+  box(g, cam, x, y, hx, hy, p.end < 0 ? -h + 0.7 : -h, p.end > 0 ? h - 0.7 : h, 1.36, 1.9, 2.9, glass)
   box(g, cam, x, y, hx, hy, -h, h, 1.35, 2.9, 3.4, '#c9202a')
-  box(g, cam, x, y, hx, hy, -h + 0.8, h - 0.8, 1.0, 3.4, 3.65, '#9aa1aa') // roof equipment
-  if (lead && night > 0.3) {
+  box(g, cam, x, y, hx, hy, -h, h, 1.0, 3.4, 3.65, '#9aa1aa') // roof equipment
+  if (p.lead && night > 0.3) {
     for (const side of [-0.8, 0.8]) {
       const [sx, sy] = cam.project(x + hx * h + hy * side, y + hy * h - hx * side, 1.2)
       const r = Math.max(1, 0.3 * cam.scale)

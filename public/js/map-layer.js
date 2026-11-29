@@ -13,7 +13,10 @@ const C = {
   farmland: ['#a3ab6c', '#97a763', '#aaa874', '#9db06c', '#a5a068'],
   wood: '#5d7f45',
   water: '#4f7f9c',
-  shore: '#7fa9bd',
+  quayWall: '#66655f',
+  quayFoot: 'rgba(16,30,44,0.45)',
+  coping: '#c4beb0',
+  copingEdge: 'rgba(40,40,40,0.35)',
   asphalt: '#5c5f67',
   roadCase: '#474a51',
   service: '#8b8881',
@@ -39,8 +42,11 @@ const CAR_COLORS = ['#e9eaeb', '#b6b9be', '#2c2f36', '#7b7f87', '#963a33', '#345
 
 import { texturePattern } from './textures.js'
 import { AIRPORT } from './airport.js'
+import { makeCanvas } from './canvas-util.js'
+import { HEIGHT } from './camera.js'
 import { silhouette } from './occlusion.js'
-import { box, quad } from './vehicles.js'
+import { box, quad, wheels } from './vehicles.js'
+import { shapeTree, drawTree, treeSilhouette, treeTones } from './tree.js'
 
 // ---- small helpers ---------------------------------------------------------
 
@@ -160,8 +166,10 @@ function ngon(cx, cy, r, n = 8) {
 
 const ROOFS = ['#8e9299', '#9b9ea4', '#a6a8ac', '#868990', '#b0ada6', '#93979d'].map(rgb)
 const WALLS = ['#bfbcb5', '#cbc8c1', '#b1b4b9', '#d0cbc0', '#b9b5ad'].map(rgb)
-const HOUSE_ROOFS = ['#8b5b4b', '#7b5044', '#6c6761', '#95624f', '#605b59', '#7f584a'].map(rgb)
-const HOUSE_WALLS = ['#dccfba', '#cdbda4', '#b9917a', '#e2d8c6', '#c2a58c'].map(rgb)
+const HOUSE_ROOFS = ['#5c6068', '#666a71', '#555962', '#8f5644', '#7d4f41', '#6b6e74'].map(rgb) // slate, clay tile
+const HOUSE_WALLS = ['#b89b6c', '#a9895e', '#a65a44', '#96513e', '#c4a876', '#d9d0bd'].map(rgb) // London stock, red brick, render
+const DOORS = ['#8c1d1d', '#1f3a5f', '#1f4d3a', '#1c1c1f', '#c9a227', '#5a2d4a']
+const CHIMNEY = '#8a5340'
 const GLASS = rgb('#3f6d86')
 const UNIT_WALL = rgb('#8f9298')
 const UNIT_ROOF = rgb('#b4b7bc')
@@ -172,7 +180,7 @@ const BRIDGE_ROOF = rgb('#e1e4e8')
 
 // Window layouts: floor height, sill height, window height and width, spacing
 // along the wall, and the share of windows lit at night.
-const WIN_HOUSE = { floor: 2.6, sill: 0.9, h: 1.2, w: 1.0, step: 2.6, p: 0.45 }
+const WIN_HOUSE = { floor: 2.5, sill: 0.85, h: 1.15, w: 0.95, step: 2.6, p: 0.45, frame: true }
 const WIN_LOW = { floor: 3.2, sill: 1.0, h: 1.4, w: 1.5, step: 3.2, p: 0.22 }
 const WIN_OFFICE = { floor: 3.5, sill: 1.2, h: 1.6, w: 1.8, step: 2.8, p: 0.3 }
 const WIN_CURTAIN = { floor: 4.5, sill: 1.5, h: 2.8, w: 3.9, step: 4.5, p: 0.25, curtain: true }
@@ -207,6 +215,8 @@ export class MapLayer {
     const rim = (this.rim = { cx: (bx0 + bx1) / 2, cy: (by0 + by1) / 2, rx: ((bx1 - bx0) / 2) * 0.92, ry: ((by1 - by0) / 2) * 0.92, cut: 1.22 })
     const gone = (this.gone = (x, y) => ((x - rim.cx) / rim.rx) ** 2 + ((y - rim.cy) / rim.ry) ** 2 > rim.cut * rim.cut)
     this.culled = 0
+    // night lights thin out and stop well before the cloud
+    this.lightLimit = { cx: rim.cx, cy: rim.cy, rx: rim.rx * 0.7, ry: rim.ry * 0.7 }
 
     const rand = rng(1234)
     const terminalBest = new Map()
@@ -231,14 +241,15 @@ export class MapLayer {
       }
       if (f.kind === 'building') {
         if (!f.closed || f.pts.length < 4) continue
-        const pts = f.pts.slice(0, -1)
+        let pts = f.pts.slice(0, -1)
+        if (f.house && pts.length !== 4) pts = squaredUp(pts) || pts
         const area = Math.abs(signedArea(pts))
         if (area < 4) continue
         const b = prism(pts, f.z0 || 0, f.h, null, null, { bbox: f.bbox, area, house: !!f.house, terminal: !!f.terminal, tank: !!f.tank, name: f.name })
         Object.assign(b, styleFor(f, rand))
         b.lit = rand() < 0.45
         b.seed = (rand() * 1e9) | 0
-        if (b.house && pts.length === 4 && area < 400) b.gable = gableFor(b)
+        if (b.house && pts.length === 4 && area < 900) b.gable = gableFor(b)
         else if (!b.house && !b.tank && area > 450 && f.h >= 5) b.items = roofItems(b, rng(b.seed))
         this.buildings.push(b)
         if (f.terminal && area > 600) {
@@ -265,6 +276,7 @@ export class MapLayer {
     this.#plantTrees(nodes.tree)
     this.#mottle()
     this.#placeLamps()
+    this.#cutPortals()
     this.#parkCars()
     this.#buildStands()
     this.#buildHolds(nodes.hold)
@@ -275,7 +287,15 @@ export class MapLayer {
 
   #plantTrees(mapped) {
     this.#growTrees(mapped)
-    for (const t of this.trees) t.bucket = Math.min(TREE_TONES.length - 1, (t.tone * TREE_TONES.length) | 0)
+    const shape = rng(4711)
+    this.treeGrid = new Map() // 40 m cells, to find the trees near a point quickly
+    for (const t of this.trees) {
+      t.bucket = Math.min(TREE_TONES.length - 1, (t.tone * TREE_TONES.length) | 0)
+      shapeTree(t, shape)
+      const cell = `${Math.floor(t.x / 40)},${Math.floor(t.y / 40)}`
+      if (!this.treeGrid.has(cell)) this.treeGrid.set(cell, [])
+      this.treeGrid.get(cell).push(t)
+    }
     this.trees.sort((a, b) => a.bucket - b.bucket)
   }
 
@@ -295,6 +315,56 @@ export class MapLayer {
         }
       }
     }
+  }
+
+  // Where a light-rail track runs through a building (a station, a bridge) the
+  // wall gets a tunnel mouth, and trains are hidden while inside.
+  #cutPortals() {
+    const HALF = 2.4 // half-width of the opening for one track
+    for (const way of this.layers.rail) {
+      if (!way.light) continue
+      for (let i = 1; i < way.pts.length; i++) {
+        const a = way.pts[i - 1], b = way.pts[i]
+        const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]), y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1])
+        for (const bld of this.buildings) {
+          const bb = bld.bbox
+          if (bb[2] < x0 || bb[0] > x1 || bb[3] < y0 || bb[1] > y1 || bld.z1 - bld.z0 < 3) continue
+          for (const e of bld.edges) {
+            // where does the track segment a→b cross wall e?
+            const rx = b[0] - a[0], ry = b[1] - a[1], ex = e.q[0] - e.p[0], ey = e.q[1] - e.p[1]
+            const den = rx * ey - ry * ex
+            if (Math.abs(den) < 1e-9) continue
+            const t = ((e.p[0] - a[0]) * ey - (e.p[1] - a[1]) * ex) / den
+            const u = ((e.p[0] - a[0]) * ry - (e.p[1] - a[1]) * rx) / den
+            if (t < 0 || t > 1 || u < 0 || u > 1) continue
+            const d = u * e.len
+            const list = e.portals || (e.portals = [])
+            // two tracks side by side share one wider mouth
+            const near = list.find((p) => d > p.d0 - 2 * HALF - 2 && d < p.d1 + 2 * HALF + 2)
+            if (near) {
+              near.d0 = Math.min(near.d0, d - HALF)
+              near.d1 = Math.max(near.d1, d + HALF)
+            } else list.push({ d0: d - HALF, d1: d + HALF, h: Math.min(4.6, bld.z1 - bld.z0 - 0.4) })
+            bld.tunnel = true
+          }
+        }
+      }
+    }
+    for (const b of this.buildings) for (const e of b.edges) if (e.portals) for (const p of e.portals) {
+      p.d0 = Math.max(0.2, p.d0)
+      p.d1 = Math.min(e.len - 0.2, p.d1)
+    }
+    this.tunnels = this.buildings.filter((b) => b.tunnel)
+  }
+
+  // Is the ground point inside a building that a track tunnels through?
+  inTunnel(x, y) {
+    for (const b of this.tunnels) {
+      const bb = b.bbox
+      if (x < bb[0] || x > bb[2] || y < bb[1] || y > bb[3]) continue
+      if (inside(b.pts, x, y)) return true
+    }
+    return false
   }
 
   // Street lamps along the public roads: a post at the kerb with an arm
@@ -339,6 +409,21 @@ export class MapLayer {
       const [x0, y0, x1, y1] = lot.bbox
       const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2
       const R = Math.hypot(x1 - x0, y1 - y0) / 2
+      // the roads running through the car park are its aisles: no bays on them
+      const aisles = []
+      for (const f of [...this.layers.service, ...this.layers.road]) {
+        const bb = f.bbox
+        if (bb[2] < x0 || bb[0] > x1 || bb[3] < y0 || bb[1] > y1) continue
+        for (let i = 1; i < f.pts.length; i++) aisles.push([f.pts[i - 1], f.pts[i]])
+      }
+      const onAisle = (x, y) => {
+        for (const [a, b] of aisles) {
+          const dx = b[0] - a[0], dy = b[1] - a[1]
+          const t = Math.min(1, Math.max(0, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)))
+          if (Math.hypot(a[0] + dx * t - x, a[1] + dy * t - y) < 4.6) return true
+        }
+        return false
+      }
       const cars = []
       // rows of bays: two rows back to back, then an aisle
       let v = -R
@@ -349,7 +434,7 @@ export class MapLayer {
           const x = cx + ax * u - ay * v
           const y = cy + ay * u + ax * v
           if (this.gone(x, y) || !inside(pts, x, y)) continue
-          if (nearestOnRing(pts, x, y).d < 3) continue
+          if (nearestOnRing(pts, x, y).d < 3 || onAisle(x, y)) continue
           cars.push([x, y, (rand() * CAR_COLORS.length) | 0])
         }
         v += row % 2 === 0 ? 5.2 : 11.5
@@ -604,8 +689,39 @@ export class MapLayer {
     textured('meadow', 0.75, wholeView)
     textured('grass', 0.6, wholeView)
     fillAll(this.layers.wood, C.wood)
-    fillAll(this.layers.water, C.water, C.shore, Math.max(2.5, 1.5 * px))
-    textured('water', 0.35, (pattern) => fillAll(this.layers.water, pattern))
+    // Water lies below the quays. The basin is filled with the colour of the
+    // quay wall and the water is drawn a wall's height lower inside it, so the
+    // wall shows along the far banks; a stone coping then runs round the edge.
+    const waters = this.layers.water.filter((f) => visible(f.bbox))
+    if (waters.length) {
+      const outline = () => {
+        ctx.beginPath()
+        for (const f of waters) poly(ctx, f.pts)
+      }
+      outline()
+      ctx.fillStyle = C.quayWall
+      ctx.fill()
+      ctx.save()
+      ctx.clip()
+      const drop = 2.6 * HEIGHT * s // the wall's height on screen
+      ctx.setTransform(m[0] * dpr, m[1] * dpr, m[2] * dpr, m[3] * dpr, m[4] * dpr, (m[5] + drop) * dpr)
+      fillAll(waters, C.water)
+      textured('water', 0.35, (pattern) => fillAll(waters, pattern))
+      // darker water at the foot of the wall
+      outline()
+      ctx.strokeStyle = C.quayFoot
+      ctx.lineWidth = Math.max(1.2, 1.5 * px)
+      ctx.stroke()
+      ctx.restore()
+      ground()
+      outline()
+      ctx.strokeStyle = C.copingEdge
+      ctx.lineWidth = Math.max(2.3, 1.8 * px)
+      ctx.stroke()
+      ctx.strokeStyle = C.coping
+      ctx.lineWidth = Math.max(1.7, 1.1 * px)
+      ctx.stroke()
+    }
     ctx.lineCap = 'round'
     strokeAll(this.layers.river, C.water, Math.max(9, 2 * px))
 
@@ -786,7 +902,7 @@ export class MapLayer {
     const reach = Math.min(1 / Math.tan(el), 2.4)
     const vx = -sun.sx * reach, vy = -sun.sy * reach
     if (sun.strength > 0.03) {
-      const sc = this.shadowCanvas || (this.shadowCanvas = document.createElement('canvas'))
+      const sc = this.shadowCanvas || (this.shadowCanvas = makeCanvas(1, 1))
       if (sc.width !== ctx.canvas.width || sc.height !== ctx.canvas.height) {
         sc.width = ctx.canvas.width
         sc.height = ctx.canvas.height
@@ -847,36 +963,107 @@ export class MapLayer {
     ctx.lineJoin = 'round'
     const light = { sx: sun.sx, sy: sun.sy, k: 0.34 * Math.max(0.35, sun.strength) }
     const lod = { outline: s > 0.3, glass: s > 0.5, mullion: s > 1.3, items: s > 0.5, windows: s >= WINDOW_SCALE }
+    // Level of detail. Far out a house is a few pixels: houses and trees are
+    // then drawn as flat batches of colour instead of one by one.
+    const far = s < 0.7
+    lod.simple = s < 0.9
     const list = []
-    for (const b of this.buildings) if (visible(b.bbox)) list.push({ d: cam.depth(b.cx, b.cy), b })
-    for (const o of this.objects) if (pointVisible(o.cx, o.cy, 40)) list.push({ d: cam.depth(o.cx, o.cy), o })
-    if (s < 0.3) {
-      // too small to overlap anything meaningfully: plain dots, no sorting
-      const P = [0, 0]
-      const d = Math.max(1.4, 9 * s)
-      let last = -1
-      for (const t of this.trees) {
-        if (!pointVisible(t.x, t.y)) continue
-        if (t.bucket !== last) ctx.fillStyle = TREE_TONES[(last = t.bucket)][1]
-        cam.project(t.x, t.y, t.h * 0.6, P)
-        ctx.fillRect(P[0] - d / 2, P[1] - d / 2, d, d)
+    const flatHouses = []
+    if (far) {
+      // One path per colour, filled every hundred or so shapes: a single path
+      // holding thousands of pieces is slow to fill.
+      const batches = new Map()
+      const batch = (color) => {
+        let b = batches.get(color)
+        if (!b) batches.set(color, (b = { path: new Path2D(), n: 0 }))
+        if (++b.n > 120) {
+          ctx.fillStyle = color
+          ctx.fill(b.path)
+          b.path = new Path2D()
+          b.n = 1
+        }
+        return b.path
       }
-    } else {
-      for (const t of this.trees) if (pointVisible(t.x, t.y)) list.push({ d: cam.depth(t.x, t.y), t })
-    }
-    if (cars3d) {
-      for (const lot of this.layers.parking) {
-        if (!visible(lot.bbox)) continue
-        for (let i = 0; i < lot.cars.length; i++) {
-          const c = lot.cars[i]
-          if (pointVisible(c[0], c[1])) list.push({ d: cam.depth(c[0], c[1]), car: c, lot, i })
+      const flush = () => {
+        for (const [color, b] of batches) {
+          ctx.fillStyle = color
+          ctx.fill(b.path)
+        }
+        batches.clear()
+      }
+      const sn = cam.sin, cs = cam.cos
+      const P0 = [0, 0], P1 = [0, 0], P2 = [0, 0], P3 = [0, 0]
+      for (const b of this.buildings) if (b.gable && visible(b.bbox)) flatHouses.push(b)
+      for (const b of flatHouses) {
+        if (!b.flat) b.flat = [shade(b.wall, 0.95), shade(b.wall, 0.74), shade(b.roof, 1)]
+        const top = b.gable.eave
+        for (const e of b.edges) {
+          if (e.nx * sn + e.ny * cs >= 0) continue
+          const path = batch(b.flat[e.nx * cs - e.ny * sn > 0 ? 1 : 0]) // right-hand walls are the shaded ones
+          cam.project(e.p[0], e.p[1], 0, P0)
+          cam.project(e.q[0], e.q[1], 0, P1)
+          cam.project(e.q[0], e.q[1], top, P2)
+          cam.project(e.p[0], e.p[1], top, P3)
+          path.moveTo(P0[0], P0[1])
+          path.lineTo(P1[0], P1[1])
+          path.lineTo(P2[0], P2[1])
+          path.lineTo(P3[0], P3[1])
+          path.closePath()
+        }
+      }
+      flush()
+      for (const b of flatHouses) {
+        const roof = batch(b.flat[2])
+        const z = (b.gable.eave + b.gable.ridge) / 2
+        for (let i = 0; i < 4; i++) {
+          cam.project(b.pts[i][0], b.pts[i][1], z, P0)
+          i ? roof.lineTo(P0[0], P0[1]) : roof.moveTo(P0[0], P0[1])
+        }
+        roof.closePath()
+      }
+      flush()
+      // trees: square dots when tiny, otherwise two discs each, shade then foliage
+      if (s < 0.3) {
+        const d = Math.max(1.4, 9 * s)
+        let last = -1
+        for (const t of this.trees) {
+          if (!pointVisible(t.x, t.y)) continue
+          if (t.bucket !== last) ctx.fillStyle = TREE_TONES[(last = t.bucket)][1]
+          cam.project(t.x, t.y, t.h * 0.6, P0)
+          ctx.fillRect(P0[0] - d / 2, P0[1] - d / 2, d, d)
+        }
+      } else {
+        for (const pass of [1, 0]) {
+          for (const t of this.trees) {
+            if (!pointVisible(t.x, t.y)) continue
+            const path = batch(treeTones(t)[pass])
+            cam.project(t.x, t.y, t.h * 0.62, P0)
+            const r = Math.max(1, t.r * s * (t.conifer ? 0.8 : 1)) * (pass ? 1 : 0.85)
+            const y = P0[1] + (pass ? r * 0.2 : -r * 0.1)
+            path.moveTo(P0[0] + r, y)
+            path.arc(P0[0], y, r, 0, Math.PI * 2)
+          }
+          flush()
         }
       }
     }
-    if (s > 0.6) for (const l of this.lamps) if (pointVisible(l.x, l.y)) list.push({ d: cam.depth(l.x, l.y), l })
-    list.sort((p, q) => q.d - p.d)
+    // Everything else is drawn one by one, far to near. The order depends only
+    // on the viewing angle, so it is worked out once per angle and reused.
+    const lamps = s > 0.6
+    for (const it of this.#sorted(cam)) {
+      if (it.b) {
+        if ((far && it.b.gable) || !visible(it.b.bbox)) continue
+      } else if (it.o) {
+        if (!pointVisible(it.o.cx, it.o.cy, 40)) continue
+      } else if (it.t) {
+        if (far || !pointVisible(it.t.x, it.t.y)) continue
+      } else if (it.l) {
+        if (!lamps || !pointVisible(it.l.x, it.l.y)) continue
+      } else if (!cars3d || !pointVisible(it.car[0], it.car[1])) continue
+      list.push(it)
+    }
     // kept for the night lights, which are laid over the same buildings in the same order
-    this.drawOrder = list.flatMap((it) => (it.b ? [it.b] : it.o ? it.o.prisms : it.l || it.t ? [it.l || it.t] : []))
+    this.drawOrder = flatHouses.concat(list.flatMap((it) => (it.b ? [it.b] : it.o ? it.o.prisms : it.l || it.t ? [it.l || it.t] : [])))
     for (const it of list) {
       if (it.b) this.#building(ctx, cam, it.b, light, lod)
       else if (it.o) this.#object(ctx, cam, it.o, light, lod)
@@ -1009,30 +1196,75 @@ export class MapLayer {
     }
   }
 
+  // Every static 3D thing, far to near, for the camera's viewing angle.
+  #sorted(cam) {
+    const cache = this.orderCache || (this.orderCache = new Map())
+    const key = cam.angle.toFixed(4)
+    let order = cache.get(key)
+    if (order) return order
+    order = []
+    for (const b of this.buildings) order.push({ d: cam.depth(b.cx, b.cy), b })
+    for (const o of this.objects) order.push({ d: cam.depth(o.cx, o.cy), o })
+    for (const t of this.trees) order.push({ d: cam.depth(t.x, t.y), t })
+    for (const l of this.lamps) order.push({ d: cam.depth(l.x, l.y), l })
+    for (const lot of this.layers.parking) for (let i = 0; i < lot.cars.length; i++) order.push({ d: cam.depth(lot.cars[i][0], lot.cars[i][1]), car: lot.cars[i], lot, i })
+    order.sort((p, q) => q.d - p.d)
+    if (cache.size >= 3) cache.delete(cache.keys().next().value) // keep the last few angles only
+    cache.set(key, order)
+    return order
+  }
+
   // Buildings and structures standing in front of the ground point (x, y), as
   // seen by `cam`: the ones that can hide something `radius` metres wide there.
   occludersFor(x, y, radius, cam) {
-    if (!this.airside) {
-      // only buildings near the airfield can ever hide an aircraft or vehicle
-      const a = this.layers.aerodrome[0]
-      const bb = a ? a.bbox : this.bounds
-      this.airside = this.buildings.filter((b) => b.bbox[2] > bb[0] - 250 && b.bbox[0] < bb[2] + 250 && b.bbox[3] > bb[1] - 250 && b.bbox[1] < bb[3] + 250)
+    if (!this.buildingGrid) {
+      // every building, filed under each 100 m square its outline touches
+      this.buildingGrid = new Map()
+      this.tallest = 0
+      for (const b of this.buildings) {
+        this.tallest = Math.max(this.tallest, b.z1)
+        for (let cx = Math.floor(b.bbox[0] / 100); cx <= Math.floor(b.bbox[2] / 100); cx++) {
+          for (let cy = Math.floor(b.bbox[1] / 100); cy <= Math.floor(b.bbox[3] / 100); cy++) {
+            const key = `${cx},${cy}`
+            if (!this.buildingGrid.has(key)) this.buildingGrid.set(key, [])
+            this.buildingGrid.get(key).push(b)
+          }
+        }
+      }
     }
     const out = []
     const depth = cam.depth(x, y)
-    for (const b of this.airside) {
-      // a building's picture reaches up the screen by about 1.7 m of ground per metre of height
-      const reach = radius + b.z1 * 1.7
-      const bb = b.bbox
-      if (x < bb[0] - reach || x > bb[2] + reach || y < bb[1] - reach || y > bb[3] + reach) continue
-      if (inside(b.pts, x, y)) continue
-      const n = nearestOnRing(b.pts, x, y)
-      if (n.d > reach || cam.depth(n.x, n.y) >= depth) continue
-      out.push(b)
+    // a building's picture reaches up the screen by about 1.7 m of ground per metre of height
+    const far = radius + this.tallest * 1.7
+    const seen = new Set()
+    for (let cx = Math.floor((x - far) / 100); cx <= Math.floor((x + far) / 100); cx++) {
+      for (let cy = Math.floor((y - far) / 100); cy <= Math.floor((y + far) / 100); cy++) {
+        for (const b of this.buildingGrid.get(`${cx},${cy}`) || []) {
+          const reach = radius + b.z1 * 1.7
+          const bb = b.bbox
+          if (x < bb[0] - reach || x > bb[2] + reach || y < bb[1] - reach || y > bb[3] + reach) continue
+          if (seen.has(b)) continue
+          seen.add(b)
+          if (inside(b.pts, x, y)) continue
+          const n = nearestOnRing(b.pts, x, y)
+          if (n.d > reach || cam.depth(n.x, n.y) >= depth) continue
+          out.push(b)
+        }
+      }
     }
     for (const o of this.objects) {
       if (Math.hypot(o.cx - x, o.cy - y) > radius + o.tall * 1.7 || cam.depth(o.cx, o.cy) >= depth) continue
       out.push(...o.prisms)
+    }
+    // trees standing in front
+    const reach = radius + 34
+    for (let cx = Math.floor((x - reach) / 40); cx <= Math.floor((x + reach) / 40); cx++) {
+      for (let cy = Math.floor((y - reach) / 40); cy <= Math.floor((y + reach) / 40); cy++) {
+        for (const t of this.treeGrid.get(`${cx},${cy}`) || []) {
+          if (cam.depth(t.x, t.y) >= depth || Math.hypot(t.x - x, t.y - y) > radius + t.r + t.h * 1.7) continue
+          out.push(t)
+        }
+      }
     }
     return out
   }
@@ -1158,11 +1390,7 @@ export class MapLayer {
         ctx.fillStyle = '#000'
         if (b.edges) silhouette(ctx, cam, b)
         else {
-          // a tree: its canopy hides the lights behind it
-          cam.project(b.x, b.y, b.h * 0.7, P)
-          ctx.beginPath()
-          ctx.arc(P[0], P[1], Math.max(0.8, b.r * s), 0, Math.PI * 2)
-          ctx.fill()
+          treeSilhouette(ctx, cam, b) // a tree's crown hides the lights behind it
         }
         ctx.globalCompositeOperation = 'lighter'
       }
@@ -1202,7 +1430,6 @@ export class MapLayer {
         }
       }
     }
-    dots('rgba(255,244,214,1)', this.masts, size * 1.3)
     if (this.controlTower) {
       const t = this.controlTower
       glow('rgba(150,220,255,0.55)', [[t.x, t.y, t.h - 16]], Math.max(8, 16 * s))
@@ -1231,8 +1458,7 @@ const glowSprites = new Map()
 function glowSprite(rgbText) {
   let c = glowSprites.get(rgbText)
   if (c) return c
-  c = document.createElement('canvas')
-  c.width = c.height = 64
+  c = makeCanvas(64, 64)
   const g = c.getContext('2d')
   const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32)
   grad.addColorStop(0, `rgba(${rgbText},0.55)`)
@@ -1268,7 +1494,12 @@ function eachWindow(b, e, top, fn) {
   }
   const start = (e.len - n * w.step) / 2 + (w.step - w.w) / 2
   for (let row = 0, z = b.z0 + w.sill; z + w.h <= top - 0.35; row++, z += w.floor) {
-    for (let col = 0; col < n; col++) fn(start + col * w.step, z, row, col)
+    for (let col = 0; col < n; col++) {
+      const d = start + col * w.step
+      if (e.portals && e.portals.some((p) => z - b.z0 < p.h + 0.3 && d + w.w > p.d0 - 0.4 && d < p.d1 + 0.4)) continue
+      if (e.doors && z - b.z0 < 2.3 && e.doors.some((p) => d + w.w > p.d0 - 0.35 && d < p.d1 + 0.35)) continue
+      fn(d, z, row, col)
+    }
   }
 }
 
@@ -1311,6 +1542,13 @@ const SIGHT_RISE = 0.5 / 0.85 // camera SQUASH / HEIGHT
 
 // Daytime: dark glass in every window of one wall.
 function dayWindows(ctx, cam, b, e, top) {
+  if (b.win.frame && cam.scale > 1.8) {
+    // white-painted frames and sills
+    ctx.beginPath()
+    eachWindow(b, e, top, (d, z) => windowQuad(ctx, cam, e, d - 0.12, z - 0.16, b.win.w + 0.24, b.win.h + 0.28))
+    ctx.fillStyle = '#efece4'
+    ctx.fill()
+  }
   ctx.beginPath()
   eachWindow(b, e, top, (d, z) => windowQuad(ctx, cam, e, d, z, b.win.w, b.win.h))
   ctx.fillStyle = 'rgba(28,42,62,0.74)'
@@ -1357,6 +1595,19 @@ function drawPrism(ctx, cam, p, light, lod) {
     }
     if (p.win && lod.windows && !p.win.curtain) dayWindows(ctx, cam, p, e, z1)
     else if (p.glass && lod.glass && e.len * s > 6) glaze(ctx, cam, p, e, lum, lod)
+    if (e.portals) {
+      // tunnel mouths: a dark opening with a lighter surround
+      for (const pt of e.portals) {
+        ctx.beginPath()
+        windowQuad(ctx, cam, e, pt.d0 - 0.5, z0, pt.d1 - pt.d0 + 1, pt.h + 0.5)
+        ctx.fillStyle = shade(p.wall, lum * 0.78)
+        ctx.fill()
+        ctx.beginPath()
+        windowQuad(ctx, cam, e, pt.d0, z0, pt.d1 - pt.d0, pt.h)
+        ctx.fillStyle = '#12151a'
+        ctx.fill()
+      }
+    }
   }
   // roof
   ctx.beginPath()
@@ -1427,7 +1678,23 @@ function glaze(ctx, cam, p, e, lum, lod) {
   }
 }
 
+// A house whose outline is nearly a rectangle (a small porch or bay aside) is
+// replaced by that rectangle, so that it can be given a proper pitched roof.
+function squaredUp(pts) {
+  const a = longestEdgeAngle(pts)
+  const ax = Math.cos(a), ay = Math.sin(a)
+  let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity
+  for (const [x, y] of pts) {
+    const u = x * ax + y * ay, v = -x * ay + y * ax
+    u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v)
+  }
+  if (Math.abs(signedArea(pts)) < 0.8 * (u1 - u0) * (v1 - v0)) return null
+  return [[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(([u, v]) => [u * ax - v * ay, u * ay + v * ax])
+}
+
 // Pitched roof for small rectangular houses: ridge along the long axis.
+// A long one is a terrace: a row of houses about 5.5 m wide, each with its own
+// front door, and a chimney stack on every party wall.
 function gableFor(b) {
   const e = b.edges
   const longFirst = e[0].len >= e[1].len
@@ -1435,13 +1702,32 @@ function gableFor(b) {
   // short edges hold the gable ends; long edges carry the roof slopes
   const shorts = longFirst ? [1, 3] : [0, 2]
   const longs = longFirst ? [0, 2] : [1, 3]
-  return { shorts, longs, mids: { [shorts[0]]: mid(shorts[0]), [shorts[1]]: mid(shorts[1]) }, eave: b.z1 * 0.72, ridge: b.z1 * 0.72 + Math.min(3.2, Math.min(e[0].len, e[1].len) * 0.4) }
+  const span = Math.min(e[0].len, e[1].len), run = Math.max(e[0].len, e[1].len)
+  const eave = b.z1 * 0.72
+  const g = { shorts, longs, mids: { [shorts[0]]: mid(shorts[0]), [shorts[1]]: mid(shorts[1]) }, eave, ridge: eave + Math.min(3.4, span * 0.42) }
+  const units = Math.max(1, Math.min(14, Math.round(run / 5.5)))
+  // chimneys along the ridge
+  const m0 = g.mids[shorts[0]], m1 = g.mids[shorts[1]]
+  g.ridgeDir = [(m1[0] - m0[0]) / run, (m1[1] - m0[1]) / run]
+  g.chimneys = []
+  const spots = units === 1 ? [0.22] : Array.from({ length: units - 1 }, (_, i) => (i + 1) / units)
+  for (const t of spots) g.chimneys.push([m0[0] + (m1[0] - m0[0]) * t, m0[1] + (m1[1] - m0[1]) * t])
+  // front doors on one long wall; windows keep clear of them
+  const front = e[longs[b.seed % 2]]
+  const unit = front.len / units
+  front.doors = []
+  for (let i = 0; i < units; i++) {
+    const d = i * unit + unit * 0.2
+    if (d + 1 < front.len - 0.3) front.doors.push({ d0: d, d1: d + 0.95, h: 2.05, color: DOORS[(b.seed + i * 7) % DOORS.length] })
+  }
+  return g
 }
 
 function drawGable(ctx, cam, b, light, lod) {
   const g = b.gable
   const e = b.edges
   const c = cam.cos, n = cam.sin
+  const s = cam.scale
   const quad = (pts, fill) => {
     ctx.beginPath()
     pts.forEach(([x, y, z], i) => {
@@ -1451,7 +1737,7 @@ function drawGable(ctx, cam, b, light, lod) {
     ctx.closePath()
     ctx.fillStyle = fill
     ctx.fill()
-    if (lod.outline) {
+    if (lod.outline && !lod.simple) {
       ctx.strokeStyle = C.outline
       ctx.lineWidth = 0.5
       ctx.stroke()
@@ -1467,14 +1753,63 @@ function drawGable(ctx, cam, b, light, lod) {
     top.push([ed.p[0], ed.p[1], g.eave])
     quad([[ed.p[0], ed.p[1], 0], [ed.q[0], ed.q[1], 0], ...top], shade(b.wall, lum))
     if (b.win && lod.windows) dayWindows(ctx, cam, b, ed, g.eave)
+    if (ed.doors && lod.windows) {
+      for (const d of ed.doors) {
+        // pale surround, then the door in its own colour
+        ctx.beginPath()
+        windowQuad(ctx, cam, ed, d.d0 - 0.12, 0, d.d1 - d.d0 + 0.24, d.h + 0.14)
+        ctx.fillStyle = '#e9e4d8'
+        ctx.fill()
+        ctx.beginPath()
+        windowQuad(ctx, cam, ed, d.d0, 0, d.d1 - d.d0, d.h)
+        ctx.fillStyle = d.color
+        ctx.fill()
+      }
+    }
   }
-  // roof slopes, far one first
+  // roof slopes, far one first; the eaves overhang the walls a little
+  const OVER = 0.35
   const slopes = g.longs.slice().sort((i, j) => cam.depth((e[j].p[0] + e[j].q[0]) / 2, (e[j].p[1] + e[j].q[1]) / 2) - cam.depth((e[i].p[0] + e[i].q[0]) / 2, (e[i].p[1] + e[i].q[1]) / 2))
   for (const k of slopes) {
     const ed = e[k]
     const ma = g.mids[(k + 3) % 4], mb = g.mids[(k + 1) % 4]
     const lum = 0.82 + 0.3 * light.k * (ed.nx * light.sx + ed.ny * light.sy) * 2
-    quad([[ed.p[0], ed.p[1], g.eave], [ed.q[0], ed.q[1], g.eave], [mb[0], mb[1], g.ridge], [ma[0], ma[1], g.ridge]], shade(b.roof, lum))
+    const p0 = [ed.p[0] + ed.nx * OVER, ed.p[1] + ed.ny * OVER, g.eave - 0.15]
+    const q0 = [ed.q[0] + ed.nx * OVER, ed.q[1] + ed.ny * OVER, g.eave - 0.15]
+    quad([p0, q0, [mb[0], mb[1], g.ridge], [ma[0], ma[1], g.ridge]], shade(b.roof, lum))
+    if (s > 2.2) {
+      // courses of slates or tiles, parallel to the ridge
+      ctx.strokeStyle = shade(b.roof, lum * 0.82)
+      ctx.lineWidth = 0.6
+      ctx.beginPath()
+      for (const t of [0.25, 0.5, 0.75]) {
+        cam.project(p0[0] + (ma[0] - p0[0]) * t, p0[1] + (ma[1] - p0[1]) * t, p0[2] + (g.ridge - p0[2]) * t, A)
+        ctx.moveTo(A[0], A[1])
+        cam.project(q0[0] + (mb[0] - q0[0]) * t, q0[1] + (mb[1] - q0[1]) * t, q0[2] + (g.ridge - q0[2]) * t, A)
+        ctx.lineTo(A[0], A[1])
+      }
+      ctx.stroke()
+    }
+  }
+  // ridge tiles
+  if (lod.outline && !lod.simple) {
+    const m0 = g.mids[g.shorts[0]], m1 = g.mids[g.shorts[1]]
+    ctx.strokeStyle = shade(b.roof, 0.7)
+    ctx.lineWidth = Math.max(0.8, 0.25 * s)
+    ctx.beginPath()
+    cam.project(m0[0], m0[1], g.ridge, A)
+    ctx.moveTo(A[0], A[1])
+    cam.project(m1[0], m1[1], g.ridge, A)
+    ctx.lineTo(A[0], A[1])
+    ctx.stroke()
+  }
+  // chimney stacks with a pair of clay pots
+  if (s > 0.9) {
+    const [dx, dy] = g.ridgeDir
+    for (const [x, y] of g.chimneys) {
+      box(ctx, cam, x, y, dx, dy, -0.3, 0.3, 0.55, g.ridge - 0.5, g.ridge + 1.3, CHIMNEY)
+      if (s > 2) for (const side of [-0.28, 0.28]) box(ctx, cam, x - dy * side, y + dx * side, dx, dy, -0.13, 0.13, 0.13, g.ridge + 1.3, g.ridge + 1.65, '#b9774f')
+    }
   }
 }
 
@@ -1570,6 +1905,7 @@ function drawCar(ctx, cam, car, axis, i, sun) {
   quad(ctx, cam, x, y, hx, hy, -long * 0.55, long * 0.22, 0.72, 1.43)
   ctx.fillStyle = color
   ctx.fill()
+  wheels(ctx, cam, x, y, hx, hy, [-long * 0.62, long * 0.62], 0.9, 0.33)
 }
 
 // A street lamp: post, arm over the road, lamp head.
@@ -1598,29 +1934,6 @@ function drawLamp(ctx, cam, l) {
   ctx.lineTo(A[0], A[1])
   ctx.stroke()
   ctx.lineCap = 'butt'
-}
-
-function drawTree(ctx, cam, t) {
-  const s = cam.scale
-  const r = Math.max(0.8, t.r * s)
-  cam.project(t.x, t.y, t.h * 0.7, A)
-  const tones = TREE_TONES[t.bucket]
-  if (r > 2.5) {
-    ctx.fillStyle = tones[0]
-    ctx.beginPath()
-    ctx.arc(A[0], A[1] + r * 0.18, r, 0, Math.PI * 2)
-    ctx.fill()
-  }
-  ctx.fillStyle = tones[1]
-  ctx.beginPath()
-  ctx.arc(A[0], A[1], r > 2.5 ? r * 0.92 : r, 0, Math.PI * 2)
-  ctx.fill()
-  if (r > 2.5) {
-    ctx.fillStyle = 'rgba(214,232,150,0.28)'
-    ctx.beginPath()
-    ctx.arc(A[0] - r * 0.28, A[1] - r * 0.3, r * 0.5, 0, Math.PI * 2)
-    ctx.fill()
-  }
 }
 
 // ---- path helpers --------------------------------------------------------------

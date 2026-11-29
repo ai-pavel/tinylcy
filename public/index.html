@@ -68,6 +68,12 @@
       </button>
       <div id="arrival-list"></div>
     </section>
+    <section class="card panel" id="departures">
+      <button class="trains-head" id="departures-toggle" aria-expanded="true">
+        <span><span class="chev" aria-hidden="true">▾</span>Departures</span><span class="muted" id="departures-updated"></span>
+      </button>
+      <div id="departure-list"></div>
+    </section>
     <section class="card panel collapsed" id="trains">
       <button class="trains-head" id="trains-toggle" aria-expanded="false">
         <span><span class="chev" aria-hidden="true">▾</span>Trains</span><span class="muted" id="trains-updated"></span>
@@ -112,6 +118,7 @@
       <ul class="help">
         <li>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</li>
         <li>Aircraft positions: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> open data</li>
+        <li>Departures: aircraft on the ground here whose usual route starts at this airport; there is no timetable behind it</li>
         <li>Inbound flights: ADS-B positions matched to usual routes, so times are estimates, not the airport's schedule</li>
         <li>Flight routes: <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb</a></li>
         <li>Trains: <a href="https://tfl.gov.uk/info-for/open-data-users/" target="_blank" rel="noopener">TfL Unified API</a> (Powered by TfL Open Data)</li>

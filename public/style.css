@@ -316,6 +316,7 @@ a {
   min-height: 42px;
 }
 .panel.collapsed #train-list,
+.panel.collapsed #departure-list,
 .panel.collapsed #arrival-list {
   display: none;
 }
@@ -574,4 +575,11 @@ body.clean > :not(canvas) {
 }
 .panel.collapsed .chev {
   transform: rotate(-90deg);
+}
+
+/* the service a selected train belongs to */
+.train-row.selected {
+  background: rgba(255, 107, 53, 0.18);
+  box-shadow: 0 0 0 4px rgba(255, 107, 53, 0.18);
+  border-radius: 6px;
 }

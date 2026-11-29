@@ -28,6 +28,7 @@ sets the view (x/y are metres east/north of the aerodrome reference point);
 | `public/js/camera.js` | Isometric projection, pan/zoom/rotate |
 | `public/js/map-layer.js` | Static map and night lights, rendered to offscreen canvases. All procedural from OSM: sun-cast shadows, glazing, rooftop plant, pitched house roofs, jet bridges, control tower, parked cars, stand and holding-point markings |
 | `public/js/aircraft.js` | Aircraft tracking (dead reckoning + smoothing) and drawing |
+| `public/js/tiles.js`, `tile-worker.js`, `tile-core.js` | The painted map is cut into 512 px tiles drawn by a Web Worker (on the page itself where worker canvases are missing, or with `?worker=0`). While the view is zoomed or turned the tiles on hand are shown transformed until the new ones arrive |
 | `public/js/occlusion.js` | Puts aircraft and vehicles on the ground behind the buildings in front of them |
 | `public/js/trains.js` | DLR trains on the map: finds the two running tracks in the OSM rails and places trains from TfL arrival predictions |
 | `public/js/vehicles.js` | Ground traffic (set dressing, not live): service vehicles on airside roads, turnaround equipment round parked aircraft |

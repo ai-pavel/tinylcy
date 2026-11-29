@@ -3,6 +3,8 @@
 // detail maps: they are blended over the map's own colours, so they add
 // surface variation without changing the palette.
 
+import { makeCanvas } from './canvas-util.js'
+
 const SIZE = 512
 // name → [tile size in metres, contrast target (std-dev in 0..255 levels)]
 const SPEC = {
@@ -13,19 +15,13 @@ const SPEC = {
   water: [140, 24],
 }
 
-const canvas = (n) => {
-  const c = document.createElement('canvas')
-  c.width = c.height = n
-  return c
-}
+const canvas = (n) => makeCanvas(n, n)
 
-function load(src) {
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    img.onload = () => resolve(img)
-    img.onerror = () => reject(new Error('texture ' + src))
-    img.src = src
-  })
+// Works on the page and in a worker alike.
+async function load(src) {
+  const res = await fetch(src)
+  if (!res.ok) throw new Error(`texture ${src}: HTTP ${res.status}`)
+  return createImageBitmap(await res.blob())
 }
 
 // Removes large-scale brightness and colour drift (vignettes, gradients) and

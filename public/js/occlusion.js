@@ -5,6 +5,8 @@
 // scratch canvas, the silhouettes of the buildings in front of it are erased
 // from that canvas, and what is left is copied onto the screen.
 
+import { treeSilhouette } from './tree.js'
+
 export class Occlusion {
   constructor(map) {
     this.map = map
@@ -68,6 +70,7 @@ const A = [0, 0], B = [0, 0], C = [0, 0], D = [0, 0]
 // Each piece is filled on its own: one combined path would let walls with
 // opposite winding cancel each other out.
 export function silhouette(g, cam, p) {
+  if (!p.edges) return treeSilhouette(g, cam, p)
   const top = p.gable ? p.gable.ridge : p.z1
   g.beginPath()
   for (let i = 0; i < p.pts.length; i++) {
