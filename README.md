@@ -1,0 +1,40 @@
+# Tiny LCY
+
+A small live isometric model of London City Airport (LCY / EGLC), inspired by [Tiny SFO](https://tinysfo.com).
+Aircraft (ADS-B), DLR trains (TfL), weather (METAR) and
+time of day are live.
+
+## Run
+
+```sh
+npm start              # http://localhost:3000  (Node 20+, no dependencies)
+DEMO=1 npm start       # adds synthetic arrivals/departures — handy at night
+PORT=4000 npm start
+```
+
+Deep links: `/?flight=CFE8478` selects and follows a flight (callsign,
+registration or hex); `/?time=day|night|live&zoom=1.5&x=-700&y=300&rot=25`
+sets the view (x/y are metres east/north of the aerodrome reference point);
+`/?clean=1` shows the bare map without panels or aircraft.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `server.js` | Static server + cached proxies: `/api/aircraft` (adsb.fi), `/api/trains` (TfL), `/api/weather` (aviationweather.gov), `/api/route/:callsign` (adsbdb) |
+| `scripts/fetch-osm.mjs` | Rebuilds `data/eglc.json` from OpenStreetMap (`npm run map`) |
+| `scripts/gen-textures.mjs` | Regenerates the ground detail textures with an image model (needs `TOGETHER_API_KEY`) |
+| `public/js/airport.js` | Everything airport-specific: reference point, map area, stations. Shared by client, server and map builder |
+| `public/js/camera.js` | Isometric projection, pan/zoom/rotate |
+| `public/js/map-layer.js` | Static map and night lights, rendered to offscreen canvases. All procedural from OSM: sun-cast shadows, glazing, rooftop plant, pitched house roofs, jet bridges, control tower, parked cars, stand and holding-point markings |
+| `public/js/aircraft.js` | Aircraft tracking (dead reckoning + smoothing) and drawing |
+| `public/js/airlines.js` | Livery colours, aircraft dimensions |
+| `public/js/ops.js` | Runway-in-use detection from traffic |
+| `public/js/sky.js` | Sun position, night tint, rain/snow/mist, cloud shadows |
+| `public/js/main.js` | App loop, UI panels, input, collection |
+
+## Data & attribution
+
+Map data © OpenStreetMap contributors (ODbL). Aircraft: adsb.fi open data.
+Routes: adsbdb. Trains: Powered by TfL Open Data. Weather: aviationweather.gov.
+Not affiliated with London City Airport. Not for navigation.

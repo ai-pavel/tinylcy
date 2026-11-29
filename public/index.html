@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Tiny LCY</title>
+    <meta name="description" content="A small live model of London City Airport. Planes and trains are live." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <canvas id="map" aria-label="Isometric live map of London City Airport"></canvas>
+
+    <header class="card title">
+      <h1>Tiny LCY</h1>
+      <p>A small live model of London City Airport. Planes and trains are live — click anything.</p>
+      <div class="stats">
+        <span class="live"><span class="dot"></span><span id="clock">--:--</span></span>
+        <span><b id="count-air">0</b> in the air</span>
+        <span><b id="count-ground">0</b> on the ground</span>
+      </div>
+    </header>
+
+    <div class="top-right">
+      <div class="card chip" id="weather" title="">
+        <span class="chip-label">Weather</span>
+        <span class="chip-value" id="weather-value">…</span>
+      </div>
+      <div class="card chip" id="runways">
+        <span class="chip-label">Runways</span>
+        <span class="chip-value" id="runways-value">watching…</span>
+      </div>
+    </div>
+
+    <aside class="card" id="plane-card" hidden>
+      <div class="pc-head">
+        <span class="pc-tail" id="pc-tail"></span>
+        <div class="pc-titles">
+          <div class="pc-call" id="pc-call"></div>
+          <div class="pc-airline" id="pc-airline"></div>
+        </div>
+        <button class="icon-btn" id="pc-close" aria-label="Close">✕</button>
+      </div>
+      <div class="pc-route" id="pc-route"></div>
+      <dl class="pc-grid">
+        <dt>Aircraft</dt><dd id="pc-type"></dd>
+        <dt>Registration</dt><dd id="pc-reg"></dd>
+        <dt>Status</dt><dd id="pc-status"></dd>
+        <dt>Altitude</dt><dd id="pc-alt"></dd>
+        <dt>Speed</dt><dd id="pc-speed"></dd>
+        <dt>Heading</dt><dd id="pc-heading"></dd>
+        <dt>Climb</dt><dd id="pc-vrate"></dd>
+        <dt>Squawk</dt><dd id="pc-squawk"></dd>
+      </dl>
+      <div class="pc-actions">
+        <button class="btn" id="pc-follow">Follow</button>
+        <a class="btn ghost" id="pc-link" target="_blank" rel="noopener">Track ↗</a>
+      </div>
+    </aside>
+
+    <section class="card" id="trains">
+      <button class="trains-head" id="trains-toggle" aria-expanded="true">
+        <span>Trains</span><span class="muted" id="trains-updated"></span>
+      </button>
+      <div id="train-list"></div>
+    </section>
+
+    <nav class="controls" aria-label="Map controls">
+      <button class="icon-btn" id="zoom-in" title="Zoom in (+)">＋</button>
+      <button class="icon-btn" id="zoom-out" title="Zoom out (−)">－</button>
+      <button class="icon-btn" id="rot-left" title="Rotate (Q)">⟲</button>
+      <button class="icon-btn" id="rot-right" title="Rotate (E)">⟳</button>
+      <button class="icon-btn" id="labels" title="Labels (L)">Aa</button>
+      <button class="icon-btn" id="time-mode" title="Time of day (N)">◐</button>
+      <button class="icon-btn" id="open-collection" title="Collection">★</button>
+      <button class="icon-btn" id="open-about" title="About">i</button>
+    </nav>
+
+    <dialog class="card modal" id="collection">
+      <div class="modal-head">
+        <h2>Collection</h2>
+        <button class="icon-btn" data-close aria-label="Close">✕</button>
+      </div>
+      <p class="muted" id="collection-summary">Liveries you see on the map are collected here.</p>
+      <div class="collection-grid" id="collection-grid"></div>
+    </dialog>
+
+    <dialog class="card modal" id="about">
+      <div class="modal-head">
+        <h2>About Tiny LCY</h2>
+        <button class="icon-btn" data-close aria-label="Close">✕</button>
+      </div>
+      <p>A small live isometric model of London City Airport in the Royal Docks. Aircraft positions come from ADS-B receivers and are updated every few seconds; DLR trains are live arrivals from TfL; the weather, runway lights and time of day follow the real airport.</p>
+      <h3>Controls</h3>
+      <ul class="help">
+        <li><b>Drag</b> to pan · <b>scroll / pinch</b> to zoom</li>
+        <li><b>Q / E</b> rotate · <b>L</b> labels · <b>N</b> day / night / live</li>
+        <li><b>Click</b> an aircraft or a station · <b>F</b> follow · <b>Esc</b> deselect</li>
+      </ul>
+      <h3>Data</h3>
+      <ul class="help">
+        <li>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</li>
+        <li>Aircraft positions: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> open data</li>
+        <li>Flight routes: <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb</a></li>
+        <li>Trains: <a href="https://tfl.gov.uk/info-for/open-data-users/" target="_blank" rel="noopener">TfL Unified API</a> (Powered by TfL Open Data)</li>
+        <li>Weather: METAR from <a href="https://aviationweather.gov" target="_blank" rel="noopener">aviationweather.gov</a></li>
+      </ul>
+      <p class="muted">Inspired by <a href="https://tinysfo.com" target="_blank" rel="noopener">Tiny SFO</a>. Not affiliated with London City Airport. Not for navigation.</p>
+    </dialog>
+
+    <div class="loading" id="loading">Building London City…</div>
+
+    <script type="module" src="/js/main.js"></script>
+  </body>
+</html>

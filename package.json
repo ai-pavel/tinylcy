@@ -1,0 +1,12 @@
+{
+  "name": "tiny-lcy",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A small live isometric model of London City Airport",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "map": "node scripts/fetch-osm.mjs"
+  },
+  "engines": { "node": ">=20" }
+}
