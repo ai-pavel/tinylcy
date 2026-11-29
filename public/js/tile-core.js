@@ -6,16 +6,19 @@
 // (i, j) covers size × size pixels from (i·size, j·size).
 
 import { Camera } from './camera.js'
-import { MapLayer } from './map-layer.js'
+import { MapLayer, USES_TEXTURES } from './map-layer.js'
 import { loadTextures } from './textures.js'
 import { makeCanvas } from './canvas-util.js'
 
 export async function createCore(data, existingMap) {
   const map = existingMap || new MapLayer(data)
-  try {
-    map.textures = await loadTextures()
-  } catch {
-    map.textures = {} // the map simply stays untextured
+  map.textures = {}
+  if (USES_TEXTURES) {
+    try {
+      map.textures = await loadTextures()
+    } catch {
+      // the map simply stays untextured
+    }
   }
   const ref = new Camera()
   return {

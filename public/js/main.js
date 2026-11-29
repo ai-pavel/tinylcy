@@ -249,7 +249,7 @@ function draw(t) {
   const W = cam.width
   const H = cam.height
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.fillStyle = '#8fa46a'
+  ctx.fillStyle = '#9aa659'
   ctx.fillRect(0, 0, W, H)
 
   // The painted map. While the view is being zoomed or turned the tiles on

@@ -7,7 +7,7 @@ import { dimensionsOf, liveryOf, airlineOf } from './airlines.js'
 
 const KT = 0.514444 // m/s per knot
 const FT = 0.3048
-const MIN_PX_LENGTH = 24
+const MIN_PX_LENGTH = 30
 const MAX_ALT_FT = 14000
 
 // Layout variants that change the silhouette.
@@ -254,7 +254,7 @@ const tone = (hex, k) => {
   const [r, g, b] = hexToRgb(hex)
   return `rgb(${Math.min(255, r * k) | 0},${Math.min(255, g * k) | 0},${Math.min(255, b * k) | 0})`
 }
-const OUTLINE = 'rgba(22,28,42,0.6)'
+const OUTLINE = 'rgba(30,26,36,0.85)'
 const WING = '#c5cad1'
 
 function drawPlane(ctx, cam, p, night, now, hits, selected, sun) {

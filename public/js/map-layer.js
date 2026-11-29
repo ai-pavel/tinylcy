@@ -6,35 +6,42 @@
 // Ground features are drawn through an affine "ground" transform in metres;
 // 3D objects are extruded prisms drawn far-to-near (painter's algorithm).
 
+// The palette: warm and narrow, like a printed illustration. Peach concrete,
+// neutral asphalt, olive grass, cream buildings, and ink outlines.
 const C = {
-  land: '#8fa46a',
-  aerodrome: '#8ea664',
-  green: '#86a05f',
-  farmland: ['#a3ab6c', '#97a763', '#aaa874', '#9db06c', '#a5a068'],
-  wood: '#5d7f45',
-  water: '#4f7f9c',
-  quayWall: '#66655f',
-  quayFoot: 'rgba(16,30,44,0.45)',
-  coping: '#c4beb0',
-  copingEdge: 'rgba(40,40,40,0.35)',
-  asphalt: '#5c5f67',
-  roadCase: '#474a51',
-  service: '#8b8881',
-  roadLine: 'rgba(245,245,240,0.8)',
-  parking: '#66696f',
-  apron: '#c6bcab',
-  apronEdge: '#aaa192',
-  apronJoint: 'rgba(60,50,40,0.10)',
-  taxiShoulder: '#7c8272',
-  taxiway: '#555962',
-  taxiLine: '#e8b923',
-  runwayShoulder: '#6d7076',
-  runway: '#3c3f46',
-  runwayMark: '#eeeeea',
+  land: '#9aa659',
+  aerodrome: '#95a352',
+  green: '#8f9f52',
+  farmland: ['#b0ab63', '#a3a65a', '#b6a96a', '#a8ad62', '#aea05e'],
+  wood: '#73904a',
+  water: '#3f93a3',
+  waterLight: 'rgba(255,255,255,0.5)',
+  waterDark: 'rgba(14,70,86,0.4)',
+  quayWall: '#8a7f70',
+  quayFoot: 'rgba(10,50,60,0.45)',
+  coping: '#e6dccb',
+  copingEdge: 'rgba(40,34,30,0.6)',
+  asphalt: '#6c6e73',
+  roadCase: '#4f5156',
+  service: '#96938d',
+  roadLine: 'rgba(250,248,240,0.85)',
+  parking: '#75777c',
+  apron: '#e2b891',
+  apronEdge: '#b98e69',
+  apronJoint: 'rgba(110,70,40,0.22)',
+  taxiShoulder: '#7d7f83',
+  taxiway: '#64666b',
+  taxiLine: '#f0bd1c',
+  runwayShoulder: '#74767a',
+  runway: '#484a50',
+  runwayMark: '#f4f2ea',
   rail: '#4b4743',
-  outline: 'rgba(26,30,42,0.55)',
+  outline: 'rgba(34,28,36,0.8)',
+  inkSoft: 'rgba(34,28,36,0.4)',
   shadow: 'rgba(18,24,44,',
 }
+// Photographic detail textures are not used in this style.
+export const USES_TEXTURES = false
 
 const ROAD_WIDTH = { motorway: 13, trunk: 10.5, primary: 9, secondary: 8, tertiary: 7, unclassified: 6.5, residential: 6, service: 4.6 }
 const ROAD_ORDER = ['service', 'residential', 'unclassified', 'tertiary', 'secondary', 'primary', 'trunk', 'motorway']
@@ -120,6 +127,23 @@ const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
 const shade = (c, k) => `rgb(${Math.min(255, c[0] * k) | 0},${Math.min(255, c[1] * k) | 0},${Math.min(255, c[2] * k) | 0})`
 const pick = (list, r) => list[Math.min(list.length - 1, (r * list.length) | 0)]
 
+// The ring moved inwards by `d` metres: the inner edge of a roof's parapet.
+// Null where the outline is too narrow or too crooked for that to work.
+function insetRing(b, d) {
+  const e = b.edges, n = e.length
+  const out = []
+  for (let i = 0; i < n; i++) {
+    const a = e[(i + n - 1) % n], c = e[i]
+    const k = 1 + a.nx * c.nx + a.ny * c.ny
+    if (k < 0.35) return null // a spike: mitring it would shoot far inside
+    out.push([c.p[0] - ((a.nx + c.nx) / k) * d, c.p[1] - ((a.ny + c.ny) / k) * d])
+  }
+  const before = signedArea(b.pts), after = signedArea(out)
+  if (Math.sign(before) !== Math.sign(after) || Math.abs(after) < Math.abs(before) * 0.35) return null
+  for (const [x, y] of out) if (!inside(b.pts, x, y)) return null
+  return out
+}
+
 // An extruded footprint. `pts` is an open ring; edges carry outward normals.
 function prism(pts, z0, z1, wall, roof, extra) {
   const sign = signedArea(pts) >= 0 ? 1 : -1
@@ -164,17 +188,19 @@ function ngon(cx, cy, r, n = 8) {
 
 // ---- building styles ---------------------------------------------------------
 
-const ROOFS = ['#8e9299', '#9b9ea4', '#a6a8ac', '#868990', '#b0ada6', '#93979d'].map(rgb)
-const WALLS = ['#bfbcb5', '#cbc8c1', '#b1b4b9', '#d0cbc0', '#b9b5ad'].map(rgb)
+const ROOFS = ['#f0eadf', '#ebe3d5', '#f4efe6', '#e4ddd0', '#ede6da', '#dfd8cc'].map(rgb)
+const WALLS = ['#d8cfc0', '#cdc4b6', '#e2d9ca', '#c9b79a', '#b9c4c6', '#c0876d'].map(rgb)
 const HOUSE_ROOFS = ['#5c6068', '#666a71', '#555962', '#8f5644', '#7d4f41', '#6b6e74'].map(rgb) // slate, clay tile
 const HOUSE_WALLS = ['#b89b6c', '#a9895e', '#a65a44', '#96513e', '#c4a876', '#d9d0bd'].map(rgb) // London stock, red brick, render
 const DOORS = ['#8c1d1d', '#1f3a5f', '#1f4d3a', '#1c1c1f', '#c9a227', '#5a2d4a']
 const CHIMNEY = '#8a5340'
-const GLASS = rgb('#3f6d86')
-const UNIT_WALL = rgb('#8f9298')
-const UNIT_ROOF = rgb('#b4b7bc')
-const SKYLIGHT = rgb('#48697f')
-const SOLAR = rgb('#26334c')
+const GLASS = rgb('#3a9bc1')
+const UNIT_WALL = rgb('#b9b2a6')
+const UNIT_ROOF = rgb('#faf7f1')
+const SKYLIGHT = rgb('#74b6cf')
+const SOLAR = rgb('#2b4468')
+const GLAZING = 'rgba(48,128,170,0.88)'
+const HOUSE_GLASS = 'rgba(40,48,66,0.8)'
 const BRIDGE_WALL = rgb('#c9cdd3')
 const BRIDGE_ROOF = rgb('#e1e4e8')
 
@@ -186,10 +212,10 @@ const WIN_OFFICE = { floor: 3.5, sill: 1.2, h: 1.6, w: 1.8, step: 2.8, p: 0.3 }
 const WIN_CURTAIN = { floor: 4.5, sill: 1.5, h: 2.8, w: 3.9, step: 4.5, p: 0.25, curtain: true }
 
 function styleFor(f, rand) {
-  if (f.terminal) return { wall: GLASS, roof: rgb(pick(['#a3a9b1', '#9aa1aa', '#adb2b8'], rand())), glass: 'curtain', win: WIN_CURTAIN }
+  if (f.terminal) return { wall: GLASS, roof: rgb(pick(['#f2ede4', '#eee8dd', '#f5f1e9'], rand())), glass: 'curtain', win: WIN_CURTAIN }
   if (f.tank) return { wall: rgb('#d9d9d4'), roof: rgb('#c4c5c2') }
-  if (f.hangar) return { wall: rgb('#c4c8cc'), roof: rgb('#a2a9b0'), glass: f.h > 14 ? 'stripe' : null }
-  if (f.carpark) return { wall: rgb('#aeaaa2'), roof: rgb('#6f7278'), glass: 'bands' }
+  if (f.hangar) return { wall: rgb('#d6d2c8'), roof: rgb('#e9e4da'), glass: f.h > 14 ? 'stripe' : null }
+  if (f.carpark) return { wall: rgb('#c9c2b4'), roof: rgb('#8d8f93'), glass: 'bands' }
   if (f.house) return { wall: pick(HOUSE_WALLS, rand()), roof: pick(HOUSE_ROOFS, rand()), win: WIN_HOUSE }
   return { wall: pick(WALLS, rand()), roof: pick(ROOFS, rand()), glass: f.h >= 10 ? 'bands' : null, win: f.h >= 10 ? WIN_OFFICE : f.h >= 4 ? WIN_LOW : null }
 }
@@ -248,6 +274,10 @@ export class MapLayer {
         const b = prism(pts, f.z0 || 0, f.h, null, null, { bbox: f.bbox, area, house: !!f.house, terminal: !!f.terminal, tank: !!f.tank, name: f.name })
         Object.assign(b, styleFor(f, rand))
         b.lit = rand() < 0.45
+        if (!b.house && !b.tank && area > 120 && f.h >= 4) {
+          b.inset = insetRing(b, area > 1500 ? 1.4 : 0.9)
+          if (b.inset && area > 900) b.seams = longestEdgeAngle(pts)
+        }
         b.seed = (rand() * 1e9) | 0
         if (b.house && pts.length === 4 && area < 900) b.gable = gableFor(b)
         else if (!b.house && !b.tank && area > 450 && f.h >= 5) b.items = roofItems(b, rng(b.seed))
@@ -396,7 +426,7 @@ export class MapLayer {
     for (let i = 0; i < count; i++) {
       const x = x0 - pad + rand() * (x1 - x0 + 2 * pad)
       const y = y0 - pad + rand() * (y1 - y0 + 2 * pad)
-      if (!this.gone(x, y)) this.blobs[(rand() * 3) | 0].push([x, y, 25 + rand() * rand() * 150])
+      if (!this.gone(x, y)) this.blobs[(rand() * 3) | 0].push([x, y, 18 + rand() * rand() * 110, (rand() * 1e6) | 0])
     }
   }
 
@@ -659,6 +689,7 @@ export class MapLayer {
     // Detail textures are blended over the flat colours ("overlay"), so they
     // add grain and patchiness without moving the palette.
     const textured = (name, strength, draw) => {
+      if (!USES_TEXTURES) return
       const t = texturePattern(ctx, this.textures?.[name], s * dpr)
       if (!t) return
       ctx.save()
@@ -676,16 +707,44 @@ export class MapLayer {
     fillAll(this.layers.aerodrome, C.aerodrome)
     fillAll(this.layers.farmland, (f) => f.tone)
     fillAll(this.layers.green, C.green)
-    const tones = ['rgba(176,168,104,0.20)', 'rgba(70,100,52,0.16)', 'rgba(160,190,110,0.16)']
+    // Patches of drier and lusher grass: irregular shapes with a drawn edge.
+    const tones = ['rgba(214,192,98,0.26)', 'rgba(86,112,50,0.16)', 'rgba(176,190,98,0.20)']
     this.blobs.forEach((list, i) => {
       ctx.fillStyle = tones[i]
-      for (const [x, y, r] of list) {
-        if (!pointVisible(x, y, r)) continue
+      for (const [x, y, r, seed] of list) {
+        if (!pointVisible(x, y, r * 1.4)) continue
         ctx.beginPath()
-        ctx.arc(x, y, r, 0, Math.PI * 2)
+        for (let k = 0; k <= 9; k++) {
+          const a = (k / 9) * Math.PI * 2
+          const q = r * (0.62 + 0.7 * windowHash(seed, k % 9, 0, 0))
+          const px2 = x + Math.cos(a) * q * 1.35, py2 = y + Math.sin(a) * q * 0.8
+          k ? ctx.lineTo(px2, py2) : ctx.moveTo(px2, py2)
+        }
         ctx.fill()
       }
     })
+    // tufts: little strokes of darker grass, seen close up
+    if (s > 1.3) {
+      const step = 9
+      ctx.strokeStyle = 'rgba(58,84,34,0.42)'
+      ctx.lineWidth = Math.max(0.16, 0.8 * px)
+      ctx.lineCap = 'round'
+      ctx.beginPath()
+      for (let gx = Math.floor(view[0] / step); gx <= view[2] / step; gx++) {
+        for (let gy = Math.floor(view[1] / step); gy <= view[3] / step; gy++) {
+          const h1 = windowHash(11, gx, gy, 0)
+          if (h1 < 0.5) continue
+          const h2 = windowHash(12, gx, gy, 0)
+          const x = (gx + h2) * step, y = (gy + (h1 - 0.5) * 2) * step
+          for (const lean of [-0.5, 0.1, 0.6]) {
+            ctx.moveTo(x + lean * 0.5, y)
+            ctx.lineTo(x + lean * 1.3, y + 1.2)
+          }
+        }
+      }
+      ctx.stroke()
+      ctx.lineCap = 'butt'
+    }
     textured('meadow', 0.75, wholeView)
     textured('grass', 0.6, wholeView)
     fillAll(this.layers.wood, C.wood)
@@ -707,6 +766,30 @@ export class MapLayer {
       ctx.setTransform(m[0] * dpr, m[1] * dpr, m[2] * dpr, m[3] * dpr, m[4] * dpr, (m[5] + drop) * dpr)
       fillAll(waters, C.water)
       textured('water', 0.35, (pattern) => fillAll(waters, pattern))
+      // drawn ripples: short light and dark strokes on a jittered grid
+      if (s > 0.4) {
+        const step = s > 1.5 ? 22 : 34
+        const lw = Math.max(0.7, 1.2 * px)
+        for (const [color, shift] of [[C.waterLight, 0], [C.waterDark, 0.5]]) {
+          ctx.strokeStyle = color
+          ctx.lineWidth = lw
+          ctx.lineCap = 'round'
+          ctx.beginPath()
+          for (let gx = Math.floor(view[0] / step); gx <= view[2] / step; gx++) {
+            for (let gy = Math.floor(view[1] / step); gy <= view[3] / step; gy++) {
+              const h1 = windowHash(77, gx, gy, shift ? 1 : 0), h2 = windowHash(78, gx, gy, shift ? 1 : 0)
+              if (h1 < 0.35) continue
+              const x = (gx + h2 + shift) * step, y = (gy + h1 * 0.9) * step
+              const len = 8 + h2 * 12
+              ctx.moveTo(x, y)
+              ctx.quadraticCurveTo(x + len / 4, y + 2.2, x + len / 2, y)
+              ctx.quadraticCurveTo(x + (len * 3) / 4, y - 2.2, x + len, y)
+            }
+          }
+          ctx.stroke()
+        }
+        ctx.lineCap = 'butt'
+      }
       // darker water at the foot of the wall
       outline()
       ctx.strokeStyle = C.quayFoot
@@ -760,7 +843,7 @@ export class MapLayer {
     // --- aprons ---
     fillAll(this.layers.apron, C.apron, C.apronEdge, Math.max(0.8, px))
     textured('concrete', 0.85, (pattern) => fillAll(this.layers.apron, pattern))
-    if (s > 0.55) {
+    if (s > 0.35) {
       for (const f of this.layers.apron) {
         if (!visible(f.bbox)) continue
         if (!f.axis) f.axis = longestEdgeAngle(f.pts)
@@ -787,10 +870,64 @@ export class MapLayer {
       }
     }
 
+    // --- apron paint: edge line, wing-clearance lines and equipment boxes ---
+    if (s > 0.6) {
+      const aprons = this.layers.apron.filter((f) => visible(f.bbox))
+      if (aprons.length) {
+        ctx.save()
+        ctx.beginPath()
+        for (const f of aprons) poly(ctx, f.pts)
+        ctx.clip() // nothing of this lands on grass or taxiways
+        ctx.lineCap = 'butt'
+        // a white line along the apron's edge (half of the stroke is clipped away), red inside it
+        ctx.strokeStyle = 'rgba(250,248,240,0.95)'
+        ctx.lineWidth = Math.max(1.6, 2.4 * px)
+        for (const f of aprons) strokeLine(ctx, f.pts)
+        if (s > 1.2) {
+          ctx.strokeStyle = '#d8482f'
+          ctx.lineWidth = Math.max(0.5, 0.9 * px)
+          for (const f of aprons) strokeLine(ctx, f.pts)
+        }
+        if (s > 0.9) {
+          for (const st of this.stands) {
+            if (!pointVisible(st.x, st.y, 60)) continue
+            const nx = -st.uy, ny = st.ux
+            const at = (f, r) => [st.x + st.ux * f + nx * r, st.y + st.uy * f + ny * r]
+            // wing-clearance lines either side of the stand
+            ctx.strokeStyle = 'rgba(250,248,240,0.85)'
+            ctx.lineWidth = Math.max(0.3, 0.8 * px)
+            ctx.setLineDash([2.5, 2.5])
+            ctx.beginPath()
+            for (const side of [-19, 19]) {
+              const a = at(-40, side), b = at(3, side)
+              ctx.moveTo(a[0], a[1])
+              ctx.lineTo(b[0], b[1])
+            }
+            ctx.stroke()
+            ctx.setLineDash([])
+            // equipment parking boxes ahead of the wingtips
+            ctx.strokeStyle = '#d8482f'
+            ctx.lineWidth = Math.max(0.35, 0.9 * px)
+            ctx.beginPath()
+            for (const side of [-11, 11]) {
+              for (const half of [2.2, 0.9]) {
+                const c = [[6 - half, side - half], [6 + half, side - half], [6 + half, side + half], [6 - half, side + half]].map(([f, r]) => at(f, r))
+                ctx.moveTo(c[0][0], c[0][1])
+                for (let k = 1; k < 4; k++) ctx.lineTo(c[k][0], c[k][1])
+                ctx.closePath()
+              }
+            }
+            ctx.stroke()
+          }
+        }
+        ctx.restore()
+      }
+    }
+
     // --- airside and other service roads ---
     if (s > 0.3) {
       ctx.lineCap = 'round'
-      if (s > 1.4) strokeAll(this.layers.service, 'rgba(245,245,240,0.55)', ROAD_WIDTH.service + 0.5)
+      if (s > 0.8) strokeAll(this.layers.service, 'rgba(250,248,240,0.9)', ROAD_WIDTH.service + 0.9)
       strokeAll(this.layers.service, C.service, Math.max(ROAD_WIDTH.service, 0.9 * px))
     }
 
@@ -798,6 +935,12 @@ export class MapLayer {
     ctx.lineCap = 'round'
     strokeAll(this.layers.taxiway, C.taxiShoulder, (f) => (f.lane ? null : Math.max(f.w + 7, 2 * px)))
     strokeAll(this.layers.taxiway, C.taxiway, (f) => (f.lane ? null : Math.max(f.w, 1.5 * px)))
+    // double yellow edge lines: a yellow band with asphalt laid back inside it,
+    // all taxiways together so that junctions stay clear
+    if (s > 0.9) {
+      strokeAll(this.layers.taxiway, C.taxiLine, (f) => (f.lane ? null : f.w - 1.6))
+      strokeAll(this.layers.taxiway, C.taxiway, (f) => (f.lane ? null : f.w - 2.6))
+    }
     textured('asphalt', 0.75, (pattern) => strokeAll(this.layers.taxiway, pattern, (f) => (f.lane ? null : Math.max(f.w, 1.5 * px))))
     if (s > 0.16) strokeAll(this.layers.taxiway, C.taxiLine, Math.max(0.5, 0.75 * px))
 
@@ -1551,7 +1694,7 @@ function dayWindows(ctx, cam, b, e, top) {
   }
   ctx.beginPath()
   eachWindow(b, e, top, (d, z) => windowQuad(ctx, cam, e, d, z, b.win.w, b.win.h))
-  ctx.fillStyle = 'rgba(28,42,62,0.74)'
+  ctx.fillStyle = b.win.frame ? HOUSE_GLASS : GLAZING
   ctx.fill()
 }
 
@@ -1590,7 +1733,7 @@ function drawPrism(ctx, cam, p, light, lod) {
     ctx.fill()
     if (lod.outline) {
       ctx.strokeStyle = C.outline
-      ctx.lineWidth = 0.6
+      ctx.lineWidth = 0.75
       ctx.stroke()
     }
     if (p.win && lod.windows && !p.win.curtain) dayWindows(ctx, cam, p, e, z1)
@@ -1620,8 +1763,41 @@ function drawPrism(ctx, cam, p, light, lod) {
   ctx.fill()
   if (lod.outline) {
     ctx.strokeStyle = C.outline
-    ctx.lineWidth = 0.75
+    ctx.lineWidth = s > 1.5 ? 1.1 : 0.85
     ctx.stroke()
+  }
+  // the roof deck inside its parapet, with the seams of its covering
+  if (p.inset && lod.outline && s > 0.7) {
+    ctx.beginPath()
+    for (let i = 0; i < p.inset.length; i++) {
+      cam.project(p.inset[i][0], p.inset[i][1], z1, A)
+      i ? ctx.lineTo(A[0], A[1]) : ctx.moveTo(A[0], A[1])
+    }
+    ctx.closePath()
+    ctx.fillStyle = shade(p.roof, 0.955)
+    ctx.fill()
+    ctx.strokeStyle = C.inkSoft
+    ctx.lineWidth = 0.6
+    ctx.stroke()
+    if (p.seams != null && s > 1) {
+      ctx.save()
+      ctx.clip()
+      const ax = Math.cos(p.seams), ay = Math.sin(p.seams)
+      const [x0, y0, x1, y1] = p.bbox
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2
+      const R = Math.hypot(x1 - x0, y1 - y0) / 2
+      ctx.strokeStyle = 'rgba(70,56,48,0.2)'
+      ctx.lineWidth = 0.6
+      ctx.beginPath()
+      for (let k = -R; k <= R; k += 7) {
+        cam.project(cx + ax * k + ay * R, cy + ay * k - ax * R, z1, A)
+        cam.project(cx + ax * k - ay * R, cy + ay * k + ax * R, z1, B)
+        ctx.moveTo(A[0], A[1])
+        ctx.lineTo(B[0], B[1])
+      }
+      ctx.stroke()
+      ctx.restore()
+    }
   }
 }
 
@@ -1666,10 +1842,10 @@ function glaze(ctx, cam, p, e, lum, lod) {
     band(z0 + 1.2 + (h - 2.1) * 0.55, z1 - 0.9, 'rgba(255,255,255,0.10)') // sky reflection
     if (lod.mullion) lines(4.5, 'rgba(20,40,60,0.45)', 0.6)
   } else if (p.glass === 'bands') {
-    for (let z = z0 + 2.2; z < z1 - 1.2; z += 3.5) band(z, z + 1.5, 'rgba(34,52,74,0.62)')
+    for (let z = z0 + 2.2; z < z1 - 1.2; z += 3.5) band(z, z + 1.5, GLAZING)
     if (lod.mullion) lines(3, shade(p.wall, lum * 0.92), 0.8)
   } else if (p.glass === 'stripe') {
-    band(z0 + h * 0.55, z0 + h * 0.72, 'rgba(34,52,74,0.5)')
+    band(z0 + h * 0.55, z0 + h * 0.72, GLAZING)
   } else if (p.glass === 'bridge') {
     band(z0 + 0.9, z0 + 1.9, 'rgba(30,46,66,0.7)')
   } else if (p.glass === 'cab') {
