@@ -24,4 +24,7 @@ export const AIRPORT = {
     { key: 'PDK', name: 'Pontoon Dock', match: 'Pontoon Dock', stops: ['940GZZDLPDK'] },
   ],
   lines: { dlr: 'DLR' },
+  // the light-rail line drawn with moving trains: its stations west to east,
+  // and how to tell an eastbound train from its destination
+  railLine: { order: ['PDK', 'LCY', 'KGV'], eastbound: /Woolwich/i },
 }

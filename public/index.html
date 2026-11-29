@@ -61,12 +61,20 @@
       </div>
     </aside>
 
-    <section class="card" id="trains">
-      <button class="trains-head" id="trains-toggle" aria-expanded="true">
-        <span>Trains</span><span class="muted" id="trains-updated"></span>
+    <div class="left-stack">
+    <section class="card panel" id="arrivals">
+      <button class="trains-head" id="arrivals-toggle" aria-expanded="true">
+        <span><span class="chev" aria-hidden="true">▾</span>Arrivals</span><span class="muted" id="arrivals-updated"></span>
+      </button>
+      <div id="arrival-list"></div>
+    </section>
+    <section class="card panel collapsed" id="trains">
+      <button class="trains-head" id="trains-toggle" aria-expanded="false">
+        <span><span class="chev" aria-hidden="true">▾</span>Trains</span><span class="muted" id="trains-updated"></span>
       </button>
       <div id="train-list"></div>
     </section>
+    </div>
 
     <nav class="controls" aria-label="Map controls">
       <button class="icon-btn" id="zoom-in" title="Zoom in (+)">＋</button>
@@ -93,7 +101,7 @@
         <h2>About Tiny LCY</h2>
         <button class="icon-btn" data-close aria-label="Close">✕</button>
       </div>
-      <p>A small live isometric model of London City Airport in the Royal Docks. Aircraft positions come from ADS-B receivers and are updated every few seconds; DLR trains are live arrivals from TfL; the weather, runway lights and time of day follow the real airport.</p>
+      <p>A small live isometric model of London City Airport in the Royal Docks. Aircraft positions come from ADS-B receivers and are updated every few seconds; DLR trains are placed from TfL's live arrival predictions (their positions between stations are estimates); the weather, runway lights and time of day follow the real airport.</p>
       <h3>Controls</h3>
       <ul class="help">
         <li><b>Drag</b> to pan · <b>scroll / pinch</b> to zoom</li>
@@ -104,6 +112,7 @@
       <ul class="help">
         <li>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</li>
         <li>Aircraft positions: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> open data</li>
+        <li>Inbound flights: ADS-B positions matched to usual routes, so times are estimates, not the airport's schedule</li>
         <li>Flight routes: <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb</a></li>
         <li>Trains: <a href="https://tfl.gov.uk/info-for/open-data-users/" target="_blank" rel="noopener">TfL Unified API</a> (Powered by TfL Open Data)</li>
         <li>Weather: METAR from <a href="https://aviationweather.gov" target="_blank" rel="noopener">aviationweather.gov</a></li>

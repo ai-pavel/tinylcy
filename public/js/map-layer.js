@@ -39,6 +39,8 @@ const CAR_COLORS = ['#e9eaeb', '#b6b9be', '#2c2f36', '#7b7f87', '#963a33', '#345
 
 import { texturePattern } from './textures.js'
 import { AIRPORT } from './airport.js'
+import { silhouette } from './occlusion.js'
+import { box, quad } from './vehicles.js'
 
 // ---- small helpers ---------------------------------------------------------
 
@@ -125,7 +127,13 @@ function prism(pts, z0, z1, wall, roof, extra) {
     cx += p[0]
     cy += p[1]
   }
-  return { pts, edges, z0, z1, wall, roof, cx: cx / pts.length, cy: cy / pts.length, ccw: sign > 0 ? pts : pts.slice().reverse(), ...extra }
+  // convex footprints cannot hide their own walls: the cheap case
+  let convex = true
+  for (let i = 0; i < edges.length && convex; i++) {
+    const a = edges[i], b = edges[(i + 1) % edges.length]
+    if (((a.q[0] - a.p[0]) * (b.q[1] - b.p[1]) - (a.q[1] - a.p[1]) * (b.q[0] - b.p[0])) * sign < -1e-6) convex = false
+  }
+  return { pts, edges, z0, z1, wall, roof, convex, cx: cx / pts.length, cy: cy / pts.length, ccw: sign > 0 ? pts : pts.slice().reverse(), ...extra }
 }
 
 function rectPts(cx, cy, ax, ay, len, wid) {
@@ -162,13 +170,20 @@ const SOLAR = rgb('#26334c')
 const BRIDGE_WALL = rgb('#c9cdd3')
 const BRIDGE_ROOF = rgb('#e1e4e8')
 
+// Window layouts: floor height, sill height, window height and width, spacing
+// along the wall, and the share of windows lit at night.
+const WIN_HOUSE = { floor: 2.6, sill: 0.9, h: 1.2, w: 1.0, step: 2.6, p: 0.45 }
+const WIN_LOW = { floor: 3.2, sill: 1.0, h: 1.4, w: 1.5, step: 3.2, p: 0.22 }
+const WIN_OFFICE = { floor: 3.5, sill: 1.2, h: 1.6, w: 1.8, step: 2.8, p: 0.3 }
+const WIN_CURTAIN = { floor: 4.5, sill: 1.5, h: 2.8, w: 3.9, step: 4.5, p: 0.25, curtain: true }
+
 function styleFor(f, rand) {
-  if (f.terminal) return { wall: GLASS, roof: rgb(pick(['#a3a9b1', '#9aa1aa', '#adb2b8'], rand())), glass: 'curtain' }
+  if (f.terminal) return { wall: GLASS, roof: rgb(pick(['#a3a9b1', '#9aa1aa', '#adb2b8'], rand())), glass: 'curtain', win: WIN_CURTAIN }
   if (f.tank) return { wall: rgb('#d9d9d4'), roof: rgb('#c4c5c2') }
   if (f.hangar) return { wall: rgb('#c4c8cc'), roof: rgb('#a2a9b0'), glass: f.h > 14 ? 'stripe' : null }
   if (f.carpark) return { wall: rgb('#aeaaa2'), roof: rgb('#6f7278'), glass: 'bands' }
-  if (f.house) return { wall: pick(HOUSE_WALLS, rand()), roof: pick(HOUSE_ROOFS, rand()) }
-  return { wall: pick(WALLS, rand()), roof: pick(ROOFS, rand()), glass: f.h >= 10 ? 'bands' : null }
+  if (f.house) return { wall: pick(HOUSE_WALLS, rand()), roof: pick(HOUSE_ROOFS, rand()), win: WIN_HOUSE }
+  return { wall: pick(WALLS, rand()), roof: pick(ROOFS, rand()), glass: f.h >= 10 ? 'bands' : null, win: f.h >= 10 ? WIN_OFFICE : f.h >= 4 ? WIN_LOW : null }
 }
 
 export class MapLayer {
@@ -186,6 +201,12 @@ export class MapLayer {
 
     // extent of the modelled area in local metres: [west, south, east, north]
     this.bounds = data.bounds || [-3000, -2000, 3000, 2000]
+    // The cloud bank is solid beyond `cut` times this ellipse, so nothing out
+    // there is ever seen: it is dropped here and never stored or drawn.
+    const [bx0, by0, bx1, by1] = this.bounds
+    const rim = (this.rim = { cx: (bx0 + bx1) / 2, cy: (by0 + by1) / 2, rx: ((bx1 - bx0) / 2) * 0.92, ry: ((by1 - by0) / 2) * 0.92, cut: 1.22 })
+    const gone = (this.gone = (x, y) => ((x - rim.cx) / rim.rx) ** 2 + ((y - rim.cy) / rim.ry) ** 2 > rim.cut * rim.cut)
+    this.culled = 0
 
     const rand = rng(1234)
     const terminalBest = new Map()
@@ -193,12 +214,21 @@ export class MapLayer {
 
     for (const f of data.features) {
       if (f.at) {
+        if (gone(f.at[0], f.at[1])) {
+          this.culled++
+          continue
+        }
         if (f.kind === 'station') this.stations.push(f)
         else if (nodes[f.kind]) nodes[f.kind].push(f)
         continue
       }
       if (!f.pts) continue
       f.bbox = bboxOf(f.pts)
+      // the point of its bounding box nearest the centre is the last to go under the cloud
+      if (gone(Math.min(f.bbox[2], Math.max(f.bbox[0], rim.cx)), Math.min(f.bbox[3], Math.max(f.bbox[1], rim.cy)))) {
+        this.culled++
+        continue
+      }
       if (f.kind === 'building') {
         if (!f.closed || f.pts.length < 4) continue
         const pts = f.pts.slice(0, -1)
@@ -234,6 +264,7 @@ export class MapLayer {
     this.runways = this.#mergeRunways()
     this.#plantTrees(nodes.tree)
     this.#mottle()
+    this.#placeLamps()
     this.#parkCars()
     this.#buildStands()
     this.#buildHolds(nodes.hold)
@@ -258,11 +289,30 @@ export class MapLayer {
         for (let y = y0; y < y1; y += step) {
           const tx = x + (rand() - 0.5) * step
           const ty = y + (rand() - 0.5) * step
-          if (!inside(f.pts, tx, ty)) continue
+          if (this.gone(tx, ty) || !inside(f.pts, tx, ty)) continue
           this.trees.push({ x: tx, y: ty, r: 4 + rand() * 3.5, h: 8 + rand() * 8, tone: rand() })
           if (this.trees.length > 45000) return
         }
       }
+    }
+  }
+
+  // Street lamps along the public roads: a post at the kerb with an arm
+  // reaching over the carriageway.
+  #placeLamps() {
+    this.lamps = []
+    const taken = new Set()
+    for (const f of this.layers.road) {
+      const major = f.cls === 'motorway' || f.cls === 'trunk' || f.cls === 'primary'
+      const off = (ROAD_WIDTH[f.cls] || 6) / 2 + 1.2
+      sample(f.pts, major ? 42 : 50, (x, y, ux, uy) => {
+        const lx = x - uy * off, ly = y + ux * off
+        // roads mapped as two carriageways, and junctions, would double them up
+        const cell = `${Math.round(lx / 14)},${Math.round(ly / 14)}`
+        if (taken.has(cell) || this.gone(lx, ly)) return
+        taken.add(cell)
+        this.lamps.push({ lamp: true, x: lx, y: ly, ax: uy, ay: -ux, h: major ? 10 : 7.5, arm: major ? 2.4 : 1.6 })
+      })
     }
   }
 
@@ -276,7 +326,7 @@ export class MapLayer {
     for (let i = 0; i < count; i++) {
       const x = x0 - pad + rand() * (x1 - x0 + 2 * pad)
       const y = y0 - pad + rand() * (y1 - y0 + 2 * pad)
-      this.blobs[(rand() * 3) | 0].push([x, y, 25 + rand() * rand() * 150])
+      if (!this.gone(x, y)) this.blobs[(rand() * 3) | 0].push([x, y, 25 + rand() * rand() * 150])
     }
   }
 
@@ -298,7 +348,7 @@ export class MapLayer {
           if (rand() > 0.6) continue
           const x = cx + ax * u - ay * v
           const y = cy + ay * u + ax * v
-          if (!inside(pts, x, y)) continue
+          if (this.gone(x, y) || !inside(pts, x, y)) continue
           if (nearestOnRing(pts, x, y).d < 3) continue
           cars.push([x, y, (rand() * CAR_COLORS.length) | 0])
         }
@@ -373,6 +423,15 @@ export class MapLayer {
       const len = Math.hypot(nose[0] - back[0], nose[1] - back[1]) || 1
       const ux = (nose[0] - back[0]) / len, uy = (nose[1] - back[1]) / len
       const stand = { x: nose[0], y: nose[1], ux, uy, heading: ((Math.atan2(ux, uy) * 180) / Math.PI + 360) % 360, ref: f.ref || null }
+      // each straight piece of the lead-in line: aircraft may stop on any of them
+      stand.segs = []
+      for (let i = 1; i < line.length; i++) {
+        const a = line[i - 1], b = line[i]
+        const l = Math.hypot(b[0] - a[0], b[1] - a[1])
+        if (l < 8) continue
+        const sx = (b[0] - a[0]) / l, sy = (b[1] - a[1]) / l
+        stand.segs.push({ ax: a[0], ay: a[1], ux: sx, uy: sy, len: l, heading: ((Math.atan2(sx, sy) * 180) / Math.PI + 360) % 360 })
+      }
       this.stands.push(stand)
 
       if (!AIRPORT.jetBridges) continue
@@ -578,7 +637,9 @@ export class MapLayer {
     // --- car parks ---
     fillAll(this.layers.parking, C.parking, 'rgba(40,42,48,0.5)', Math.max(0.3, 0.6 * px))
     textured('asphalt', 0.7, (pattern) => fillAll(this.layers.parking, pattern))
-    if (s > 0.85) this.#cars(ctx, visible)
+    // parked cars: flat marks from a distance, little 3D cars up close (drawn with the buildings)
+    const cars3d = s > 1.5
+    if (s > 0.85 && !cars3d) this.#cars(ctx, visible)
 
     // --- aprons ---
     fillAll(this.layers.apron, C.apron, C.apronEdge, Math.max(0.8, px))
@@ -703,6 +764,19 @@ export class MapLayer {
       }
     }
 
+    // light fittings set into the pavement, visible by day when close
+    if (s > 1.6) {
+      for (const pass of [0, 1]) {
+        for (const g of this.airfieldLights()) {
+          ctx.fillStyle = pass ? g.color : '#24272c'
+          ctx.globalAlpha = pass ? 0.75 : 1
+          ctx.beginPath()
+          for (const [x, y, ux, uy] of g.list) if (pointVisible(x, y)) barPath(ctx, x, y, ux, uy, g.len + (pass ? 0 : 0.5), g.wid + (pass ? 0 : 0.4))
+          ctx.fill()
+        }
+      }
+      ctx.globalAlpha = 1
+    }
     const tGround = performance.now()
 
     // --- cast shadows ---
@@ -772,7 +846,7 @@ export class MapLayer {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.lineJoin = 'round'
     const light = { sx: sun.sx, sy: sun.sy, k: 0.34 * Math.max(0.35, sun.strength) }
-    const lod = { outline: s > 0.3, glass: s > 0.5, mullion: s > 1.3, items: s > 0.5 }
+    const lod = { outline: s > 0.3, glass: s > 0.5, mullion: s > 1.3, items: s > 0.5, windows: s >= WINDOW_SCALE }
     const list = []
     for (const b of this.buildings) if (visible(b.bbox)) list.push({ d: cam.depth(b.cx, b.cy), b })
     for (const o of this.objects) if (pointVisible(o.cx, o.cy, 40)) list.push({ d: cam.depth(o.cx, o.cy), o })
@@ -790,10 +864,24 @@ export class MapLayer {
     } else {
       for (const t of this.trees) if (pointVisible(t.x, t.y)) list.push({ d: cam.depth(t.x, t.y), t })
     }
+    if (cars3d) {
+      for (const lot of this.layers.parking) {
+        if (!visible(lot.bbox)) continue
+        for (let i = 0; i < lot.cars.length; i++) {
+          const c = lot.cars[i]
+          if (pointVisible(c[0], c[1])) list.push({ d: cam.depth(c[0], c[1]), car: c, lot, i })
+        }
+      }
+    }
+    if (s > 0.6) for (const l of this.lamps) if (pointVisible(l.x, l.y)) list.push({ d: cam.depth(l.x, l.y), l })
     list.sort((p, q) => q.d - p.d)
+    // kept for the night lights, which are laid over the same buildings in the same order
+    this.drawOrder = list.flatMap((it) => (it.b ? [it.b] : it.o ? it.o.prisms : it.l || it.t ? [it.l || it.t] : []))
     for (const it of list) {
       if (it.b) this.#building(ctx, cam, it.b, light, lod)
       else if (it.o) this.#object(ctx, cam, it.o, light, lod)
+      else if (it.l) drawLamp(ctx, cam, it.l)
+      else if (it.car) drawCar(ctx, cam, it.car, it.lot.axis, it.i, sun)
       else drawTree(ctx, cam, it.t)
     }
     this.stats = { ground: tGround - t0, shadows: tShadow - tGround, objects: performance.now() - tShadow, count: list.length }
@@ -921,6 +1009,67 @@ export class MapLayer {
     }
   }
 
+  // Buildings and structures standing in front of the ground point (x, y), as
+  // seen by `cam`: the ones that can hide something `radius` metres wide there.
+  occludersFor(x, y, radius, cam) {
+    if (!this.airside) {
+      // only buildings near the airfield can ever hide an aircraft or vehicle
+      const a = this.layers.aerodrome[0]
+      const bb = a ? a.bbox : this.bounds
+      this.airside = this.buildings.filter((b) => b.bbox[2] > bb[0] - 250 && b.bbox[0] < bb[2] + 250 && b.bbox[3] > bb[1] - 250 && b.bbox[1] < bb[3] + 250)
+    }
+    const out = []
+    const depth = cam.depth(x, y)
+    for (const b of this.airside) {
+      // a building's picture reaches up the screen by about 1.7 m of ground per metre of height
+      const reach = radius + b.z1 * 1.7
+      const bb = b.bbox
+      if (x < bb[0] - reach || x > bb[2] + reach || y < bb[1] - reach || y > bb[3] + reach) continue
+      if (inside(b.pts, x, y)) continue
+      const n = nearestOnRing(b.pts, x, y)
+      if (n.d > reach || cam.depth(n.x, n.y) >= depth) continue
+      out.push(b)
+    }
+    for (const o of this.objects) {
+      if (Math.hypot(o.cx - x, o.cy - y) > radius + o.tall * 1.7 || cam.depth(o.cx, o.cy) >= depth) continue
+      out.push(...o.prisms)
+    }
+    return out
+  }
+
+  // Every light fitting on the airfield, grouped by kind. Each light is
+  // [x, y, ux, uy]: where it is and the direction its bar lies along.
+  airfieldLights() {
+    if (this.fittings) return this.fittings
+    const edge = [], centre = [], green = [], red = [], taxi = [], taxiEdge = [], hold = []
+    for (const r of this.runways) {
+      const { a, ux, uy, len, w } = r
+      const nx = -uy, ny = ux
+      for (let d = 0; d <= len; d += 60) for (const t of [w / 2, -w / 2]) edge.push([a[0] + ux * d + nx * t, a[1] + uy * d + ny * t, ux, uy])
+      for (let d = 15; d < len; d += 30) centre.push([a[0] + ux * d, a[1] + uy * d, ux, uy])
+      for (let t = -w / 2 + 1.5; t <= w / 2 - 1.4; t += 3) {
+        for (const d of [4, len - 4]) green.push([a[0] + ux * d + nx * t, a[1] + uy * d + ny * t, nx, ny])
+        for (const d of [1.5, len - 1.5]) red.push([a[0] + ux * d + nx * t, a[1] + uy * d + ny * t, nx, ny])
+      }
+    }
+    for (const f of this.layers.taxiway) {
+      sample(f.pts, 30, (x, y, ux, uy) => taxi.push([x, y, ux, uy]))
+      if (!f.lane) sample(f.pts, 55, (x, y, ux, uy) => {
+        for (const t of [f.w / 2, -f.w / 2]) taxiEdge.push([x - uy * t, y + ux * t, ux, uy])
+      })
+    }
+    for (const h of this.holds) for (let k = -2; k <= 2; k++) hold.push([h.x - h.uy * k * (h.w / 5.5), h.y + h.ux * k * (h.w / 5.5), -h.uy, h.ux])
+    return (this.fittings = [
+      { list: taxi, color: 'rgba(120,255,160,0.95)', glow: '60,220,120', len: 1.2, wid: 0.45, reach: 3.5 },
+      { list: taxiEdge, color: 'rgba(120,160,255,0.95)', glow: '70,120,255', len: 0.7, wid: 0.6, reach: 3 },
+      { list: hold, color: 'rgba(255,205,90,1)', glow: '255,180,50', len: 1, wid: 0.5, reach: 3 },
+      { list: centre, color: 'rgba(255,255,245,0.95)', glow: '255,250,225', len: 1.6, wid: 0.45, reach: 4 },
+      { list: edge, color: 'rgba(255,255,240,1)', glow: '255,250,225', len: 1.4, wid: 0.7, reach: 7 },
+      { list: green, color: 'rgba(120,255,150,1)', glow: '70,240,110', len: 1.4, wid: 0.6, reach: 5 },
+      { list: red, color: 'rgba(255,90,80,1)', glow: '255,50,40', len: 1.4, wid: 0.6, reach: 4.5 },
+    ])
+  }
+
   // ---- night lights ---------------------------------------------------------
 
   renderLights(ctx, cam, dpr) {
@@ -932,11 +1081,21 @@ export class MapLayer {
     const P = [0, 0]
     const s = cam.scale
     const size = Math.max(0.9, Math.min(2.4, s * 2.2))
+    // no lights out in the cloud bank at the edge of the map
+    const lim = this.lightLimit
+    const inRange = (x, y) => {
+      if (!lim) return true
+      const q = ((x - lim.cx) / lim.rx) ** 2 + ((y - lim.cy) / lim.ry) ** 2
+      if (q < 0.75) return true
+      // thin the lights out towards the edge instead of cutting them off on a line
+      return q < 1 && ((Math.abs(x * 7.13 + y * 3.71) % 1) > (q - 0.75) * 4)
+    }
 
     const dots = (color, list, r = size) => {
       ctx.fillStyle = color
       ctx.beginPath()
       for (const [x, y, z = 0] of list) {
+        if (!inRange(x, y)) continue
         cam.project(x, y, z, P)
         if (P[0] < -5 || P[1] < -5 || P[0] > W + 5 || P[1] > H + 5) continue
         ctx.moveTo(P[0] + r, P[1])
@@ -946,6 +1105,7 @@ export class MapLayer {
     }
     const glow = (color, list, r, squash = 1) => {
       for (const [x, y, z = 0] of list) {
+        if (!inRange(x, y)) continue
         cam.project(x, y, z, P)
         if (P[0] < -r || P[1] < -r || P[0] > W + r || P[1] > H + r) continue
         ctx.save()
@@ -962,100 +1122,199 @@ export class MapLayer {
 
     ctx.globalCompositeOperation = 'lighter'
 
-    // apron floodlights: pools of light on the ground, bright heads on the masts
-    const aprons = this.layers.apron.map((f) => [(f.bbox[0] + f.bbox[2]) / 2, (f.bbox[1] + f.bbox[3]) / 2])
-    glow('rgba(255,205,135,0.30)', aprons, Math.max(30, 170 * s), 0.6)
-    // masts stand close together: keep each pool faint so they do not add up to a white blob
-    glow('rgba(255,215,150,0.10)', this.masts.map(([x, y]) => [x, y, 0]), Math.max(18, 75 * s), 0.6)
-    dots('rgba(255,244,214,1)', this.masts, size * 1.3)
+    // Airfield lights lie on the pavement: each is a short lit bar along the
+    // line it marks, with a pool of its own light on the surface round it.
+    // They are drawn in ground coordinates, so they foreshorten with the map.
+    {
+      const m = cam.groundMatrix()
+      ctx.setTransform(m[0] * dpr, m[1] * dpr, m[2] * dpr, m[3] * dpr, m[4] * dpr, m[5] * dpr)
+      const px = 1 / s
+      for (const g of this.airfieldLights()) {
+        const L = Math.max(g.len, 2.6 * px), Wd = Math.max(g.wid, 1.3 * px), R = Math.max(g.reach * 0.3, 2.2 * px)
+        const sprite = glowSprite(g.glow)
+        for (const [x, y] of g.list) if (inRange(x, y)) ctx.drawImage(sprite, x - R, y - R, R * 2, R * 2)
+        ctx.fillStyle = g.color
+        ctx.beginPath()
+        for (const [x, y, ux, uy] of g.list) if (inRange(x, y)) barPath(ctx, x, y, ux, uy, L, Wd)
+        ctx.fill()
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    }
 
-    // street lights on public roads
-    const streets = []
-    for (const f of this.layers.road) if (f.cls !== 'residential' || s > 0.4) sample(f.pts, f.cls === 'motorway' ? 45 : 60, (x, y) => streets.push([x, y, 8]))
-    dots('rgba(255,176,92,0.9)', streets, size * 0.85)
-
-    // windows: one glow per house, rows of windows on larger buildings
+    // Windows, building by building from the back. Each building first wipes
+    // whatever lights lie behind its outline, then gets its own windows on the
+    // walls facing the viewer: nothing shines through a wall or hangs in the air.
     const sn = cam.sin, cs = cam.cos
-    const houses = []
-    const windows = []
-    const glass = []
-    for (const b of this.buildings) {
-      if (b.house || b.z1 < 8 || b.tank) {
-        if (b.lit && !b.tank) houses.push([b.cx, b.cy, b.z1 * 0.45])
+    const wipe = s > 0.45 // zoomed far out the dots are too small for it to matter
+    for (const b of this.drawOrder || []) {
+      if (b.lamp) {
+        // a pool of light on the road under the lamp, and the lit head itself
+        if (!inRange(b.x, b.y)) continue
+        glow('rgba(255,214,150,0.9)', [[b.x + b.ax * b.arm, b.y + b.ay * b.arm, b.h - 0.2]], Math.max(2, 1.3 * s))
         continue
       }
-      const rand = rng(b.seed)
-      const stepZ = s > 0.7 ? 3.5 : 7
-      const stepL = s > 0.7 ? 6 : 12
-      for (const e of b.edges) {
-        if (e.nx * sn + e.ny * cs >= 0 || e.len < 5) continue
-        for (let z = b.z0 + 2.4; z < b.z1 - 1; z += stepZ) {
-          for (let d = stepL / 2; d < e.len; d += stepL) {
-            if (rand() > (b.terminal ? 0.22 : 0.26)) continue
-            const k = d / e.len
-            ;(b.terminal ? glass : windows).push([e.p[0] + (e.q[0] - e.p[0]) * k, e.p[1] + (e.q[1] - e.p[1]) * k, z])
-          }
+      if (wipe) {
+        ctx.globalCompositeOperation = 'destination-out'
+        ctx.fillStyle = '#000'
+        if (b.edges) silhouette(ctx, cam, b)
+        else {
+          // a tree: its canopy hides the lights behind it
+          cam.project(b.x, b.y, b.h * 0.7, P)
+          ctx.beginPath()
+          ctx.arc(P[0], P[1], Math.max(0.8, b.r * s), 0, Math.PI * 2)
+          ctx.fill()
+        }
+        ctx.globalCompositeOperation = 'lighter'
+      }
+      if (!b.edges) continue
+      if (!b.win || (b.house && !b.lit) || !inRange(b.cx, b.cy)) continue
+      cam.project(b.cx, b.cy, 0, P)
+      if (P[0] < -120 || P[1] < -120 || P[0] > W + 120 || P[1] > H + 250) continue
+      // A lit window is the window itself filled with light. Zoomed out, fewer
+      // are lit (a subset of the same ones) and each is at least a pixel.
+      const top = b.gable ? b.gable.eave : b.z1
+      const share = b.win.p * Math.min(1, Math.max(0.35, s / WINDOW_SCALE))
+      const tiny = s < WINDOW_SCALE
+      const tones = b.win.curtain ? COOL_LIGHT : WARM_LIGHT
+      for (let tone = 0; tone < 3; tone++) {
+        let any = false
+        ctx.beginPath()
+        for (let i = 0; i < b.edges.length; i++) {
+          const e = b.edges[i]
+          if (e.nx * sn + e.ny * cs >= 0) continue
+          eachWindow(b, e, top, (d, z, row, col) => {
+            const h = windowHash(b.seed, i, row, col)
+            if (h >= share || ((h * 9973) | 0) % 3 !== tone) return
+            const mid = (d + b.win.w / 2) / e.len
+            if (selfHidden(b, e.p[0] + (e.q[0] - e.p[0]) * mid, e.p[1] + (e.q[1] - e.p[1]) * mid, z + b.win.h / 2, cam)) return
+            any = true
+            if (tiny) {
+              const k = (d + b.win.w / 2) / e.len
+              cam.project(e.p[0] + (e.q[0] - e.p[0]) * k, e.p[1] + (e.q[1] - e.p[1]) * k, z + b.win.h / 2, P)
+              const ww = Math.max(1.1, b.win.w * s), hh = Math.max(1.1, b.win.h * s * 0.85)
+              ctx.rect(P[0] - ww / 2, P[1] - hh / 2, ww, hh)
+            } else windowQuad(ctx, cam, e, d, z, b.win.w, b.win.h)
+          })
+        }
+        if (any) {
+          ctx.fillStyle = tones[tone]
+          ctx.fill()
         }
       }
     }
-    dots('rgba(255,206,128,0.85)', houses, size * 0.8)
-    dots('rgba(255,222,160,0.8)', windows, size * 0.75)
-    dots('rgba(205,228,240,0.6)', glass, size * 0.65)
+    dots('rgba(255,244,214,1)', this.masts, size * 1.3)
     if (this.controlTower) {
       const t = this.controlTower
       glow('rgba(150,220,255,0.55)', [[t.x, t.y, t.h - 16]], Math.max(8, 16 * s))
       dots('rgba(255,60,50,1)', [[t.x, t.y, t.h]], size * 1.2)
     }
 
-    // taxiway centreline (green) and edge (blue) lights
-    const green = []
-    const blue = []
-    for (const f of this.layers.taxiway) {
-      sample(f.pts, 40, (x, y) => green.push([x, y]))
-      if (s > 0.6) {
-        sample(f.pts, 55, (x, y, ux, uy) => {
-          blue.push([x - uy * (f.w / 2), y + ux * (f.w / 2)])
-          blue.push([x + uy * (f.w / 2), y - ux * (f.w / 2)])
-        })
-      }
-    }
-    dots('rgba(70,225,120,0.6)', green, size * 0.6)
-    dots('rgba(80,130,255,0.75)', blue, size * 0.6)
-    dots('rgba(255,190,60,0.9)', this.holds.flatMap((h) => [-1, 0, 1].map((k) => [h.x - h.uy * k * (h.w / 3), h.y + h.ux * k * (h.w / 3)])), size * 0.7)
-
-    // runways: edges, centreline, thresholds, approach lights
-    const white = []
-    const centre = []
-    const red = []
-    const greenBar = []
-    for (const r of this.runways) {
-      const { a, ux, uy, len, w } = r
-      const nx = -uy, ny = ux
-      for (let d = 0; d <= len; d += 60) {
-        white.push([a[0] + ux * d + nx * (w / 2), a[1] + uy * d + ny * (w / 2)])
-        white.push([a[0] + ux * d - nx * (w / 2), a[1] + uy * d - ny * (w / 2)])
-      }
-      for (let d = 15; d < len; d += 30) centre.push([a[0] + ux * d, a[1] + uy * d])
-      for (let t = -w / 2; t <= w / 2; t += 5) {
-        greenBar.push([a[0] + nx * t, a[1] + ny * t])
-        greenBar.push([a[0] + ux * len + nx * t, a[1] + uy * len + ny * t])
-        red.push([a[0] - ux * 3 + nx * t, a[1] - uy * 3 + ny * t])
-        red.push([a[0] + ux * (len + 3) + nx * t, a[1] + uy * (len + 3) + ny * t])
-      }
-      for (const [ox, oy, dx, dy] of [[a[0], a[1], -ux, -uy], [a[0] + ux * len, a[1] + uy * len, ux, uy]]) {
-        for (let d = 60; d <= Math.min(900, len * 0.3); d += 30) {
-          white.push([ox + dx * d, oy + dy * d])
-          if (d % 150 === 0) for (const t of [-12, -6, 6, 12]) white.push([ox + dx * d + nx * t, oy + dy * d + ny * t])
-        }
-      }
-    }
-    dots('rgba(255,255,235,1)', white, size)
-    dots('rgba(255,255,255,0.8)', centre, size * 0.7)
-    dots('rgba(90,255,120,1)', greenBar, size)
-    dots('rgba(255,60,60,0.8)', red, size * 0.8)
-
     ctx.globalCompositeOperation = 'source-over'
   }
+}
+
+const WARM_LIGHT = ['rgba(255,214,150,0.95)', 'rgba(255,192,118,0.9)', 'rgba(244,238,214,0.9)']
+const COOL_LIGHT = ['rgba(214,232,244,0.8)', 'rgba(190,220,240,0.75)', 'rgba(236,240,232,0.8)']
+
+// A rectangle `len` long and `wid` wide centred on (x, y), lying along (ux, uy).
+function barPath(ctx, x, y, ux, uy, len, wid) {
+  const hx = (ux * len) / 2, hy = (uy * len) / 2, wx = (-uy * wid) / 2, wy = (ux * wid) / 2
+  ctx.moveTo(x - hx - wx, y - hy - wy)
+  ctx.lineTo(x + hx - wx, y + hy - wy)
+  ctx.lineTo(x + hx + wx, y + hy + wy)
+  ctx.lineTo(x - hx + wx, y - hy + wy)
+  ctx.closePath()
+}
+
+// Soft round patch of light in the given "r,g,b" colour, made once per colour.
+const glowSprites = new Map()
+function glowSprite(rgbText) {
+  let c = glowSprites.get(rgbText)
+  if (c) return c
+  c = document.createElement('canvas')
+  c.width = c.height = 64
+  const g = c.getContext('2d')
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32)
+  grad.addColorStop(0, `rgba(${rgbText},0.55)`)
+  grad.addColorStop(0.35, `rgba(${rgbText},0.2)`)
+  grad.addColorStop(1, `rgba(${rgbText},0)`)
+  g.fillStyle = grad
+  g.fillRect(0, 0, 64, 64)
+  glowSprites.set(rgbText, c)
+  return c
+}
+
+// ---- windows ----------------------------------------------------------------
+
+const WINDOW_SCALE = 1.1 // from this zoom every window is drawn on its own
+
+// Stable pseudo-random number in 0..1 for one window of one building.
+function windowHash(seed, edge, row, col) {
+  let h = (seed ^ (edge * 374761393) ^ (row * 668265263) ^ (col * 2246822519)) >>> 0
+  h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0
+  h = Math.imul(h ^ (h >>> 13), 3266489917) >>> 0
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296
+}
+
+// Calls fn(d, z, row, col) for every window on wall `e`: d is the distance of
+// its left side along the wall, z its sill height.
+function eachWindow(b, e, top, fn) {
+  const w = b.win
+  const usable = e.len - 1.4
+  let n = Math.floor(usable / w.step)
+  if (n < 1) {
+    if (usable < w.w) return
+    n = 1
+  }
+  const start = (e.len - n * w.step) / 2 + (w.step - w.w) / 2
+  for (let row = 0, z = b.z0 + w.sill; z + w.h <= top - 0.35; row++, z += w.floor) {
+    for (let col = 0; col < n; col++) fn(start + col * w.step, z, row, col)
+  }
+}
+
+const W0 = [0, 0], W1 = [0, 0], W2 = [0, 0], W3 = [0, 0]
+
+// Adds one window's outline on wall `e` to the current path.
+function windowQuad(ctx, cam, e, d, z, w, h) {
+  const ux = (e.q[0] - e.p[0]) / e.len, uy = (e.q[1] - e.p[1]) / e.len
+  cam.project(e.p[0] + ux * d, e.p[1] + uy * d, z, W0)
+  cam.project(e.p[0] + ux * (d + w), e.p[1] + uy * (d + w), z, W1)
+  cam.project(e.p[0] + ux * (d + w), e.p[1] + uy * (d + w), z + h, W2)
+  cam.project(e.p[0] + ux * d, e.p[1] + uy * d, z + h, W3)
+  ctx.moveTo(W0[0], W0[1])
+  ctx.lineTo(W1[0], W1[1])
+  ctx.lineTo(W2[0], W2[1])
+  ctx.lineTo(W3[0], W3[1])
+  ctx.closePath()
+}
+
+// Is the point (x, y, z) on a wall of `b` hidden behind another part of the
+// same building? Follows the line of sight from the point towards the viewer:
+// it is hidden if that line re-enters the footprint while still below the roof.
+function selfHidden(b, x, y, z, cam) {
+  if (b.convex) return false
+  const vx = -cam.sin, vy = -cam.cos // towards the viewer along the ground
+  const rise = SIGHT_RISE // metres the sight line climbs per metre travelled
+  let first = Infinity
+  for (const e of b.edges) {
+    const ex = e.q[0] - e.p[0], ey = e.q[1] - e.p[1]
+    const den = vx * ey - vy * ex
+    if (Math.abs(den) < 1e-9) continue
+    const dx = e.p[0] - x, dy = e.p[1] - y
+    const dist = (dx * ey - dy * ex) / den
+    const t = (dx * vy - dy * vx) / den
+    if (dist > 0.3 && t >= 0 && t <= 1 && dist < first) first = dist
+  }
+  return first < Infinity && z + first * rise < b.z1
+}
+const SIGHT_RISE = 0.5 / 0.85 // camera SQUASH / HEIGHT
+
+// Daytime: dark glass in every window of one wall.
+function dayWindows(ctx, cam, b, e, top) {
+  ctx.beginPath()
+  eachWindow(b, e, top, (d, z) => windowQuad(ctx, cam, e, d, z, b.win.w, b.win.h))
+  ctx.fillStyle = 'rgba(28,42,62,0.74)'
+  ctx.fill()
 }
 
 // ---- prism drawing -----------------------------------------------------------
@@ -1070,8 +1329,13 @@ function drawPrism(ctx, cam, p, light, lod) {
   const { pts, edges, z0, z1 } = p
   const c = cam.cos, n = cam.sin
   const s = cam.scale
-  // walls facing the viewer
-  for (const e of edges) {
+  // walls facing the viewer; a building with wings needs them painted far to near
+  let order = edges
+  if (!p.convex) {
+    const mid = (e) => cam.depth((e.p[0] + e.q[0]) / 2, (e.p[1] + e.q[1]) / 2)
+    order = edges.slice().sort((a, b) => mid(b) - mid(a))
+  }
+  for (const e of order) {
     if (e.nx * n + e.ny * c >= 0) continue
     cam.project(e.p[0], e.p[1], z0, A)
     cam.project(e.q[0], e.q[1], z0, B)
@@ -1091,7 +1355,8 @@ function drawPrism(ctx, cam, p, light, lod) {
       ctx.lineWidth = 0.6
       ctx.stroke()
     }
-    if (p.glass && lod.glass && e.len * s > 6) glaze(ctx, cam, p, e, lum, lod)
+    if (p.win && lod.windows && !p.win.curtain) dayWindows(ctx, cam, p, e, z1)
+    else if (p.glass && lod.glass && e.len * s > 6) glaze(ctx, cam, p, e, lum, lod)
   }
   // roof
   ctx.beginPath()
@@ -1201,6 +1466,7 @@ function drawGable(ctx, cam, b, light, lod) {
     if (g.mids[k]) top.push([g.mids[k][0], g.mids[k][1], g.ridge])
     top.push([ed.p[0], ed.p[1], g.eave])
     quad([[ed.p[0], ed.p[1], 0], [ed.q[0], ed.q[1], 0], ...top], shade(b.wall, lum))
+    if (b.win && lod.windows) dayWindows(ctx, cam, b, ed, g.eave)
   }
   // roof slopes, far one first
   const slopes = g.longs.slice().sort((i, j) => cam.depth((e[j].p[0] + e[j].q[0]) / 2, (e[j].p[1] + e[j].q[1]) / 2) - cam.depth((e[i].p[0] + e[i].q[0]) / 2, (e[i].p[1] + e[i].q[1]) / 2))
@@ -1285,6 +1551,54 @@ const TREE_TONES = [0, 1, 2, 3, 4].map((i) => {
   const g = 92 + i * 8.5
   return [`rgb(${(g * 0.42) | 0},${(g * 0.82) | 0},${(g * 0.36) | 0})`, `rgb(${(g * 0.56) | 0},${g | 0},${(g * 0.44) | 0})`]
 })
+
+// A parked car: body, glazed cabin and a roof in the body colour. Cars stand
+// nose-in across the row, every other one facing the opposite way.
+function drawCar(ctx, cam, car, axis, i, sun) {
+  const flip = i % 3 === 0 ? -1 : 1
+  const hx = -axis[1] * flip, hy = axis[0] * flip
+  const [x, y, c] = car
+  const color = CAR_COLORS[c]
+  const long = c % 3 === 0 ? 2.25 : 2.05 // a few estate cars and vans among them
+  if (sun.strength > 0.03) {
+    ctx.fillStyle = `rgba(14,20,36,${0.26 * sun.strength})`
+    quad(ctx, cam, x - sun.sx * 0.8, y - sun.sy * 0.8, hx, hy, -long, long, 0.95, 0)
+    ctx.fill()
+  }
+  box(ctx, cam, x, y, hx, hy, -long, long, 0.9, 0.22, 0.92, color)
+  box(ctx, cam, x, y, hx, hy, -long * 0.62, long * 0.32, 0.8, 0.92, 1.42, '#27303c')
+  quad(ctx, cam, x, y, hx, hy, -long * 0.55, long * 0.22, 0.72, 1.43)
+  ctx.fillStyle = color
+  ctx.fill()
+}
+
+// A street lamp: post, arm over the road, lamp head.
+function drawLamp(ctx, cam, l) {
+  const s = cam.scale
+  ctx.strokeStyle = '#4e545d'
+  ctx.lineWidth = Math.max(0.8, 0.22 * s)
+  ctx.lineCap = 'round'
+  ctx.beginPath()
+  cam.project(l.x, l.y, 0, A)
+  ctx.moveTo(A[0], A[1])
+  cam.project(l.x, l.y, l.h - 0.5, A)
+  ctx.lineTo(A[0], A[1])
+  cam.project(l.x + l.ax * l.arm * 0.5, l.y + l.ay * l.arm * 0.5, l.h, A)
+  ctx.lineTo(A[0], A[1])
+  cam.project(l.x + l.ax * l.arm, l.y + l.ay * l.arm, l.h, A)
+  ctx.lineTo(A[0], A[1])
+  ctx.stroke()
+  // lamp head
+  ctx.lineWidth = Math.max(1.4, 0.5 * s)
+  ctx.strokeStyle = '#d9dde2'
+  ctx.beginPath()
+  cam.project(l.x + l.ax * (l.arm - 0.7), l.y + l.ay * (l.arm - 0.7), l.h - 0.05, A)
+  ctx.moveTo(A[0], A[1])
+  cam.project(l.x + l.ax * (l.arm + 0.2), l.y + l.ay * (l.arm + 0.2), l.h - 0.05, A)
+  ctx.lineTo(A[0], A[1])
+  ctx.stroke()
+  ctx.lineCap = 'butt'
+}
 
 function drawTree(ctx, cam, t) {
   const s = cam.scale

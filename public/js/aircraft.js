@@ -35,27 +35,42 @@ export class Plane {
   apply(a, now, stands) {
     let [x, y] = toLocal(a.lat, a.lon)
     const prev = this.obs
-    let track = a.track ?? prev?.track ?? null
+    // Where the nose points. On the ground aircraft report a heading rather
+    // than a track; in the air the track is what the eye expects.
+    let track = (a.ground ? a.heading ?? a.track : a.track ?? a.heading) ?? null
+    // Neither reported: work the direction out from how the aircraft has moved.
+    if (!this.anchor) this.anchor = [x, y]
+    const moved = Math.hypot(x - this.anchor[0], y - this.anchor[1])
+    if (moved > 12) {
+      this.course = ((Math.atan2(x - this.anchor[0], y - this.anchor[1]) * 180) / Math.PI + 360) % 360
+      this.anchor = [x, y]
+    }
+    if (track == null && this.course != null && (a.gs ?? 0) >= 2) track = this.course
     this.stand = null
-    // A stationary aircraft reports no useful track: take the heading from the
-    // stand it is parked on, and sit it on the stand centreline.
+    // A stationary aircraft near a stand line is parked on that stand. Only if
+    // it reports no heading at all is it lined up with the stand instead.
     if (a.ground && (a.gs ?? 0) < 2 && stands) {
       let best = null
       for (const st of stands) {
-        const dx = x - st.x, dy = y - st.y
-        if (dx > 90 || dx < -90 || dy > 90 || dy < -90) continue
-        const along = dx * st.ux + dy * st.uy
-        const lateral = Math.abs(dx * -st.uy + dy * st.ux)
-        if (along > 8 || along < -75 || lateral > 9) continue
-        if (!best || lateral < best.lateral) best = { st, along, lateral }
+        if (Math.abs(x - st.x) > 150 || Math.abs(y - st.y) > 150) continue
+        for (const seg of st.segs) {
+          const dx = x - seg.ax, dy = y - seg.ay
+          const along = dx * seg.ux + dy * seg.uy
+          const lateral = Math.abs(dx * -seg.uy + dy * seg.ux)
+          if (along < -8 || along > seg.len + 8 || lateral > 12) continue
+          if (!best || lateral < best.lateral) best = { st, seg, along: Math.min(seg.len, Math.max(0, along)), lateral }
+        }
       }
       if (best) {
-        track = best.st.heading
-        x = best.st.x + best.st.ux * best.along
-        y = best.st.y + best.st.uy * best.along
         this.stand = best.st
+        if (track == null) {
+          track = best.seg.heading
+          x = best.seg.ax + best.seg.ux * best.along
+          y = best.seg.ay + best.seg.uy * best.along
+        }
       }
     }
+    if (track == null) track = prev?.track ?? null
     this.info = a
     this.obs = {
       x,
@@ -63,6 +78,7 @@ export class Plane {
       t: now - (a.age || 0),
       gs: (a.gs ?? 0) * KT,
       track,
+      course: a.track ?? this.course ?? track,
       alt: a.ground ? 0 : a.alt ?? prev?.alt ?? 0,
       vrate: a.vrate ?? 0,
     }
@@ -79,8 +95,8 @@ export class Plane {
     let px = o.x
     let py = o.y
     let palt = o.alt
-    if (o.track != null && o.gs > 1.5) {
-      const t = (o.track * Math.PI) / 180
+    if (o.course != null && o.gs > 1.5) {
+      const t = (o.course * Math.PI) / 180
       px += Math.sin(t) * o.gs * age
       py += Math.cos(t) * o.gs * age
     }
@@ -130,6 +146,7 @@ export class Fleet {
     this.selected = null
     this.labels = true
     this.stands = null
+    this.occlusion = null // set by the app once the map has loaded
     this.sun = { sx: -0.5, sy: -0.8, reach: 1, strength: 1 }
   }
 
@@ -187,7 +204,12 @@ export class Fleet {
       if (P[0] < -250 || P[0] > W + 250 || P[1] < -500 || P[1] > H + 250) continue
       const fade = Math.min(1, (now - p.born) / 1.5) * (now - p.seen > 20 ? Math.max(0, 1 - (now - p.seen - 20) / 20) : 1)
       ctx.globalAlpha = fade
-      drawPlane(ctx, cam, p, night, now, this.hits, p === this.selected, this.sun)
+      const paint = (g) => drawPlane(g, cam, p, night, now, this.hits, p === this.selected, this.sun)
+      if (p.ground && this.occlusion) {
+        // aircraft on the ground pass behind the buildings in front of them
+        const k = Math.max(1, MIN_PX_LENGTH / (p.dims.length * cam.scale))
+        this.occlusion.draw(ctx, cam, p.hex, p.x, p.y, Math.max(p.dims.length, p.dims.span) * 0.7 * k + 8, paint)
+      } else paint(ctx)
       ctx.globalAlpha = 1
     }
 
@@ -429,6 +451,42 @@ function drawPlane(ctx, cam, p, night, now, hits, selected, sun) {
       ctx.restore()
     }
 
+    // cheatline along the side facing the viewer
+    if (lv.cheat && px > 30) {
+      ctx.save()
+      ctx.strokeStyle = lv.cheat
+      ctx.lineWidth = Math.max(1, fr * cam.scale * 0.28)
+      ctx.beginPath()
+      for (const [i, f] of [0.43, 0.2, -0.1, -0.41].entries()) {
+        cam.project(p.x + fx * f * L + rx * near * fr * (i === 3 ? 0.6 : 1), p.y + fy * f * L + ry * near * fr * (i === 3 ? 0.6 : 1), (zLo + zHi) / 2 - fr * 0.12, P)
+        i ? ctx.lineTo(P[0], P[1]) : ctx.moveTo(P[0], P[1])
+      }
+      ctx.stroke()
+      ctx.restore()
+    }
+    // airline titles painted along the roof, towards the viewer's side
+    if (lv.titles && px > 70) {
+      const o = cam.project(p.x + fx * 0.17 * L + rx * near * fr * 0.42, p.y + fy * 0.17 * L + ry * near * fr * 0.42, zHi, [0, 0])
+      const F = cam.project(p.x + fx * (0.17 * L + 1) + rx * near * fr * 0.42, p.y + fy * (0.17 * L + 1) + ry * near * fr * 0.42, zHi, [0, 0])
+      const R = cam.project(p.x + fx * 0.17 * L + rx * (near * fr * 0.42 + 1), p.y + fy * 0.17 * L + ry * (near * fr * 0.42 + 1), zHi, [0, 0])
+      // text x-axis along the fuselage, pointing right on screen; y-axis across it, kept unmirrored
+      let ax = [F[0] - o[0], F[1] - o[1]], ay = [R[0] - o[0], R[1] - o[1]]
+      if (ax[0] < 0) ax = [-ax[0], -ax[1]]
+      if (ax[0] * ay[1] - ax[1] * ay[0] < 0) ay = [-ay[0], -ay[1]]
+      ctx.save()
+      ctx.transform(ax[0], ax[1], ay[0], ay[1], o[0], o[1])
+      const size = fr * 0.62
+      ctx.font = `700 ${size}px system-ui, sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillStyle = lv.titleColor || lv.tail
+      const maxWidth = 0.42 * L
+      const w = ctx.measureText(lv.titles).width
+      if (w > maxWidth) ctx.scale(maxWidth / w, 1)
+      ctx.fillText(lv.titles, 0, 0)
+      ctx.restore()
+    }
+
     if (rear) rearEngine(near)
     if (!tTail) fill(sideStab(near), zc + fr * 0.15, WING)
     if (high) {
@@ -440,9 +498,39 @@ function drawPlane(ctx, cam, p, night, now, hits, selected, sun) {
 
     // fin, then a T-tail on top of it
     fill(fin, zHi - fr * 0.1, lv.tail)
+    // tail art, laid out in the fin's own coordinates: u along the chord
+    // (0 = leading edge), v up the fin (0 = root)
+    const finZ = zHi - fr * 0.1
+    const finPt = (u, v) => {
+      const front = -0.27 - 0.165 * v, back = -0.485 - 0.03 * v
+      return [(front + (back - front) * u) * L, 0, v * finH]
+    }
+    const art = (uv, color) => fill(uv.map(([u, v]) => finPt(u, v)), finZ, color, false)
     const stripe = lv.stripe || lv.accent
-    if (stripe && stripe !== lv.tail) {
-      fill([[-0.36 * L, 0, finH * 0.22], [-0.49 * L, 0, finH * 0.22], [-0.505 * L, 0, finH * 0.56], [-0.405 * L, 0, finH * 0.56]], zHi - fr * 0.1, stripe, false)
+    if (lv.tailArt && px > 26) {
+      const [kind, c1, c2] = lv.tailArt
+      if (kind === 'cross') {
+        art([[0.4, 0.22], [0.6, 0.22], [0.6, 0.78], [0.4, 0.78]], c1)
+        art([[0.2, 0.4], [0.8, 0.4], [0.8, 0.6], [0.2, 0.6]], c1)
+      } else if (kind === 'disc') {
+        const pts = []
+        for (let i = 0; i < 14; i++) pts.push([0.5 + Math.cos((i / 14) * Math.PI * 2) * 0.27, 0.52 + Math.sin((i / 14) * Math.PI * 2) * 0.27])
+        art(pts, c1)
+        if (c2) art(pts.map(([u, v]) => [0.5 + (u - 0.5) * 0.55, 0.52 + (v - 0.52) * 0.55]), c2)
+      } else if (kind === 'ribbon') {
+        art([[0, 0.2], [1, 0.52], [1, 0.74], [0, 0.36]], c1)
+        art([[0, 0.36], [1, 0.74], [1, 0.84], [0, 0.43]], c2)
+      } else if (kind === 'bands') {
+        const n = c1.length
+        c1.forEach((c, i) => art([[0, 0.3 + (i * 0.6) / n], [1, 0.3 + (i * 0.6) / n], [1, 0.3 + ((i + 1) * 0.6) / n], [0, 0.3 + ((i + 1) * 0.6) / n]], c))
+      } else if (kind === 'half') {
+        art([[0, 0.5], [1, 0.5], [1, 1], [0, 1]], c1)
+      }
+      ctx.strokeStyle = OUTLINE
+      path(fin, finZ)
+      ctx.stroke()
+    } else if (stripe && stripe !== lv.tail) {
+      fill([[-0.36 * L, 0, finH * 0.22], [-0.49 * L, 0, finH * 0.22], [-0.505 * L, 0, finH * 0.56], [-0.405 * L, 0, finH * 0.56]], finZ, stripe, false)
     }
     if (tTail) {
       const top = zHi - fr * 0.1 + finH

@@ -21,13 +21,16 @@ sets the view (x/y are metres east/north of the aerodrome reference point);
 
 | Path | What |
 |---|---|
-| `server.js` | Static server + cached proxies: `/api/aircraft` (adsb.fi), `/api/trains` (TfL), `/api/weather` (aviationweather.gov), `/api/route/:callsign` (adsbdb) |
+| `server.js` | Static server + cached proxies: `/api/aircraft` (adsb.fi), `/api/trains` (TfL), `/api/arrivals` (inbound flights: ADS-B within 120 nm matched to usual routes, estimated times), `/api/weather` (aviationweather.gov), `/api/route/:callsign` (adsbdb) |
 | `scripts/fetch-osm.mjs` | Rebuilds `data/eglc.json` from OpenStreetMap (`npm run map`) |
 | `scripts/gen-textures.mjs` | Regenerates the ground detail textures with an image model (needs `TOGETHER_API_KEY`) |
 | `public/js/airport.js` | Everything airport-specific: reference point, map area, stations. Shared by client, server and map builder |
 | `public/js/camera.js` | Isometric projection, pan/zoom/rotate |
 | `public/js/map-layer.js` | Static map and night lights, rendered to offscreen canvases. All procedural from OSM: sun-cast shadows, glazing, rooftop plant, pitched house roofs, jet bridges, control tower, parked cars, stand and holding-point markings |
 | `public/js/aircraft.js` | Aircraft tracking (dead reckoning + smoothing) and drawing |
+| `public/js/occlusion.js` | Puts aircraft and vehicles on the ground behind the buildings in front of them |
+| `public/js/trains.js` | DLR trains on the map: finds the two running tracks in the OSM rails and places trains from TfL arrival predictions |
+| `public/js/vehicles.js` | Ground traffic (set dressing, not live): service vehicles on airside roads, turnaround equipment round parked aircraft |
 | `public/js/airlines.js` | Livery colours, aircraft dimensions |
 | `public/js/ops.js` | Runway-in-use detection from traffic |
 | `public/js/sky.js` | Sun position, night tint, rain/snow/mist, cloud shadows |

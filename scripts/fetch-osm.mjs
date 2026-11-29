@@ -201,6 +201,7 @@ for (const el of raw.elements) {
       f.w = Number.isFinite(w) ? w : kind === 'runway' ? 50 : 23
       if (t.aeroway === 'taxilane') f.lane = true
     }
+    if (kind === 'rail' && t.railway === 'light_rail') f.light = true
     if (kind === 'road') {
       f.cls = t.highway.replace('_link', '')
       if (t.highway.endsWith('_link')) f.link = true

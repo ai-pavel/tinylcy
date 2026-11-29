@@ -296,18 +296,66 @@ a {
 }
 
 /* trains */
-#trains {
+.left-stack {
   position: fixed;
   left: 16px;
   bottom: 16px;
   width: 320px;
   max-width: calc(100vw - 32px - 96px);
-  max-height: 45vh;
+  max-height: calc(100vh - 190px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.panel {
+  pointer-events: auto;
   overflow: auto;
   padding: 10px 14px 12px;
+  flex: 0 1 auto;
+  min-height: 42px;
 }
-#trains.collapsed #train-list {
+.panel.collapsed #train-list,
+.panel.collapsed #arrival-list {
   display: none;
+}
+.arrival {
+  display: grid;
+  grid-template-columns: 22px 1fr auto;
+  gap: 2px 8px;
+  align-items: center;
+  margin-top: 8px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.arrival:hover,
+.arrival.selected {
+  background: rgba(255, 107, 53, 0.14);
+}
+.arrival .chip-tail {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  grid-row: span 2;
+}
+.arrival .flight {
+  font-weight: 800;
+}
+.arrival .from {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.arrival .eta {
+  grid-row: span 2;
+  text-align: right;
+}
+.arrival.far {
+  cursor: default;
 }
 .trains-head {
   all: unset;
@@ -488,13 +536,12 @@ a {
     min-width: 0;
     padding: 6px 10px;
   }
-  #trains {
+  .left-stack {
     bottom: auto;
     top: 104px;
-    max-height: 30vh;
-  }
-  #trains:not(.collapsed) {
+    max-height: 45vh;
     max-width: calc(100vw - 32px);
+    width: 280px;
   }
   .pc-grid {
     grid-template-columns: auto 1fr auto 1fr;
@@ -516,4 +563,15 @@ a {
 /* bare map for tile rendering (?clean=1) */
 body.clean > :not(canvas) {
   display: none !important;
+}
+
+/* fold marker on the side panels */
+.chev {
+  display: inline-block;
+  width: 16px;
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+.panel.collapsed .chev {
+  transform: rotate(-90deg);
 }

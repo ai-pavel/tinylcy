@@ -81,7 +81,8 @@ const aircraft = cached(2000, async () => {
       ground,
       alt: ground ? 0 : typeof a.alt_baro === 'number' ? a.alt_baro : a.alt_geom ?? null,
       gs: a.gs ?? null,
-      track: a.track ?? a.true_heading ?? a.mag_heading ?? null,
+      track: a.track ?? null, // direction of travel over the ground
+      heading: a.true_heading ?? a.mag_heading ?? null, // where the nose points
       vrate: a.baro_rate ?? a.geom_rate ?? null,
       squawk: a.squawk || null,
       age: a.seen_pos ?? a.seen ?? 0,
@@ -114,6 +115,10 @@ function demoTraffic(now) {
     const { lat, lon } = ll(W[0] - ux * d, W[1] - uy * d)
     out.push({ hex: 'd0b00' + i, flight: cs, reg: null, type, cat: 'A3', lat, lon, ground: false, alt: Math.round((d * 0.22) / 0.3048 + 50), gs: 150, track: 273, vrate: 2400, squawk: '6012', age: 0 })
   })
+  // three aircraft parked on stands 3, 6 and 22
+  for (const [i, [cs, type, x, y]] of [['CFE21P', 'E190', -435.8, -100.3], ['SWR45K', 'BCS1', -565.5, -92.5], ['KLC70M', 'E175', -256.4, -124.4]].entries()) {
+    out.push({ hex: 'd0d00' + i, flight: cs, reg: null, type, cat: 'A3', ...ll(x, y), ground: true, alt: 0, gs: 0, track: null, vrate: 0, squawk: '2000', age: 0 })
+  }
   const t = (now * 8) % (len - 200)
   const taxi = ll(W[0] + ux * (100 + t), W[1] + uy * (100 + t))
   out.push({ hex: 'd0c000', flight: 'OAW83K', reg: null, type: 'E290', cat: 'A3', ...taxi, ground: true, alt: 0, gs: 15, track: 93, vrate: 0, squawk: '2000', age: 0 })
@@ -164,8 +169,9 @@ const weather = cached(10 * 60_000, async () => {
 const routeCache = new Map()
 async function route(callsign) {
   const hit = routeCache.get(callsign)
-  if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.value
+  if (hit && Date.now() - hit.at < hit.ttl) return hit.value
   let value = null
+  let ttl = 6 * 3600_000
   try {
     const data = await getJson(`https://api.adsbdb.com/v0/callsign/${encodeURIComponent(callsign)}`)
     const r = data?.response?.flightroute
@@ -174,12 +180,75 @@ async function route(callsign) {
       value = { airline: r.airline?.name || null, origin: pick(r.origin), destination: pick(r.destination) }
     }
   } catch {
-    // unknown callsign or upstream failure: answer "no route"
+    // unknown callsign or upstream failure: answer "no route", but ask again soon
+    ttl = 10 * 60_000
   }
-  routeCache.set(callsign, { at: Date.now(), value })
+  routeCache.set(callsign, { at: Date.now(), ttl, value })
   if (routeCache.size > 5000) routeCache.delete(routeCache.keys().next().value)
   return value
 }
+
+// Inbound flights: aircraft within 120 nm that are heading our way and whose
+// callsign's usual route (adsbdb) ends at this airport. Route lookups are
+// cached and rationed, so the list fills in over the first minute or two.
+const HOME_CARRIERS = new Set(['CFE', 'BAW', 'KLC', 'KLM', 'SWR', 'CLH', 'DLH', 'LGL', 'ITY', 'EIN', 'LOG', 'OAW', 'LOT', 'AUR', 'SUS', 'TAP', 'AEE'])
+const M_LON = 111_320 * Math.cos((ARP.lat * Math.PI) / 180)
+const DEMO_ORIGINS = { CFE8478: ['EDI', 'Edinburgh'], KLC987: ['AMS', 'Amsterdam'], SWR46Z: ['ZRH', 'Zurich'], LGL4593: ['LUX', 'Luxembourg'] }
+
+const arrivals = cached(15_000, async () => {
+  const data = await getJson(`https://opendata.adsb.fi/api/v2/lat/${ARP.lat}/lon/${ARP.lon}/dist/120`)
+  const candidates = []
+  for (const a of data.aircraft || []) {
+    const cs = (a.flight || '').trim()
+    if (!/^[A-Z]{3}\d/.test(cs) || a.lat == null || a.alt_baro === 'ground') continue
+    const alt = typeof a.alt_baro === 'number' ? a.alt_baro : a.alt_geom
+    if (alt == null || alt > 34000) continue
+    const dx = (ARP.lon - a.lon) * M_LON
+    const dy = (ARP.lat - a.lat) * 111_320
+    const nm = Math.hypot(dx, dy) / 1852
+    const bearing = ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360
+    const off = Math.abs(((a.track ?? bearing) - bearing + 540) % 360 - 180)
+    if (nm > 12 && off > 75) continue // flying away or past
+    if (nm > 40 && alt < 3000) continue
+    candidates.push({ cs, a, alt, nm, home: HOME_CARRIERS.has(cs.slice(0, 3)) })
+  }
+  candidates.sort((p, q) => q.home - p.home || p.nm - q.nm)
+  const list = []
+  let lookups = 0
+  for (const c of candidates) {
+    const hit = routeCache.get(c.cs)
+    let r
+    if (hit && Date.now() - hit.at < hit.ttl) r = hit.value
+    else if (lookups < 8) {
+      lookups++
+      r = await route(c.cs)
+    } else continue
+    if (r?.destination?.icao !== AIRPORT.icao || r.origin?.icao === AIRPORT.icao) continue
+    if (c.nm < 30 && (c.a.baro_rate ?? 0) > 500) continue // climbing out: a departure
+    const gs = Math.max(c.a.gs || 0, 140)
+    list.push({
+      hex: c.a.hex,
+      flight: c.cs,
+      airline: r.airline,
+      origin: r.origin ? { code: r.origin.iata || r.origin.icao, city: r.origin.city || r.origin.name } : null,
+      type: c.a.t || null,
+      alt: Math.round(c.alt),
+      nm: Math.round(c.nm),
+      // straight-line time plus an allowance for the approach pattern
+      eta: Math.round((c.nm / gs) * 60 * 1.2 + 2),
+    })
+  }
+  if (process.env.DEMO) {
+    for (const d of demoTraffic(data.now)) {
+      const o = DEMO_ORIGINS[d.flight]
+      if (!o) continue
+      const nm = Math.hypot((ARP.lon - d.lon) * M_LON, (ARP.lat - d.lat) * 111_320) / 1852
+      list.push({ hex: d.hex, flight: d.flight, airline: null, origin: { code: o[0], city: o[1] }, type: d.type, alt: d.alt, nm: Math.round(nm), eta: Math.max(1, Math.round((nm / d.gs) * 60)) })
+    }
+  }
+  list.sort((p, q) => p.eta - q.eta)
+  return { fetched: new Date().toISOString(), pending: candidates.length > 0 && lookups >= 8, arrivals: list.slice(0, 10) }
+})
 
 // ---- http ---------------------------------------------------------------------
 
@@ -202,6 +271,7 @@ function send(res, status, body, type = 'application/json', extra = {}) {
 async function api(path, res) {
   try {
     if (path === '/api/aircraft') return send(res, 200, await aircraft(), undefined, { 'cache-control': 'no-store' })
+    if (path === '/api/arrivals') return send(res, 200, await arrivals(), undefined, { 'cache-control': 'max-age=10' })
     if (path === '/api/trains') return send(res, 200, await trains(), undefined, { 'cache-control': 'max-age=15' })
     if (path === '/api/weather') return send(res, 200, await weather(), undefined, { 'cache-control': 'max-age=300' })
     const m = path.match(/^\/api\/route\/([A-Z0-9]{2,8})$/i)
@@ -226,7 +296,14 @@ async function file(path, req, res) {
     const s = await stat(full)
     if (!s.isFile()) throw new Error()
     const type = TYPES[extname(full)] || 'application/octet-stream'
-    const headers = { 'cache-control': inData ? 'max-age=3600' : 'no-cache' }
+    // Always revalidate, so a rebuilt map or edited script is picked up at once;
+    // an unchanged file costs only a 304.
+    const stamp = new Date(Math.floor(s.mtimeMs / 1000) * 1000).toUTCString()
+    if (req.headers['if-modified-since'] === stamp) {
+      res.writeHead(304, { 'cache-control': 'no-cache', 'last-modified': stamp })
+      return res.end()
+    }
+    const headers = { 'cache-control': 'no-cache', 'last-modified': stamp }
     let body
     const compressible = /^(text|application\/json|image\/svg)/.test(type)
     if (compressible && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {

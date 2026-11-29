@@ -1,11 +1,14 @@
 import { Camera } from './camera.js'
 import { MapLayer } from './map-layer.js'
 import { Fleet } from './aircraft.js'
-import { AIRLINES } from './airlines.js'
+import { AIRLINES, liveryOf } from './airlines.js'
 import { RunwayOps } from './ops.js'
 import { WeatherFx, nightFactor, skyTint, sunPosition } from './sky.js'
 import { loadTextures } from './textures.js'
 import { AIRPORT } from './airport.js'
+import { Occlusion } from './occlusion.js'
+import { GroundTraffic } from './vehicles.js'
+import { RailTraffic } from './trains.js'
 
 const $ = (id) => document.getElementById(id)
 const canvas = $('map')
@@ -20,6 +23,9 @@ const lightsCanvas = document.createElement('canvas')
 const lightsCtx = lightsCanvas.getContext('2d')
 
 let map = null
+let occlusion = null
+let traffic = null
+let rail = null
 let ops = null
 let dpr = 1
 let stations = []
@@ -73,20 +79,25 @@ async function boot() {
   fitView()
   const data = await fetch(`/data/${AIRPORT.mapFile}`).then((r) => r.json())
   map = new MapLayer(data)
-  const [x0, y0, x1, y1] = map.bounds
-  Object.assign(WORLD, { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, rx: ((x1 - x0) / 2) * 0.92, ry: ((y1 - y0) / 2) * 0.92 })
+  Object.assign(WORLD, map.rim)
+  map.lightLimit = { cx: WORLD.cx, cy: WORLD.cy, rx: WORLD.rx * 0.7, ry: WORLD.ry * 0.7 }
   ops = new RunwayOps(map.runways)
   fleet.stands = map.stands
+  occlusion = new Occlusion(map)
+  fleet.occlusion = occlusion
+  traffic = new GroundTraffic(map)
   loadTextures().then((textures) => {
     map.textures = textures
     rendered.angle = NaN // redraw the static layer with them
   })
   stations = buildStations(map.stations)
+  rail = new RailTraffic(map, stations, AIRPORT.railLine)
   $('loading').classList.add('done')
   setTimeout(() => $('loading').remove(), 500)
 
   pollAircraft()
   pollTrains()
+  pollArrivals()
   pollWeather()
   requestAnimationFrame(frame)
 }
@@ -136,11 +147,38 @@ async function pollTrains() {
   try {
     const data = await fetch('/api/trains').then((r) => r.json())
     trains = data.arrivals || []
+    rail?.update(trains)
     renderTrains()
   } catch (err) {
     console.warn('trains', err)
   }
   setTimeout(pollTrains, 30000)
+}
+
+let arrivals = []
+async function pollArrivals() {
+  try {
+    const data = await fetch('/api/arrivals').then((r) => r.json())
+    if (data.arrivals) {
+      arrivals = data.arrivals
+      renderArrivals(data.pending)
+    }
+  } catch (err) {
+    console.warn('arrivals', err)
+  }
+  setTimeout(pollArrivals, document.hidden ? 60000 : 15000)
+}
+
+function renderArrivals(pending) {
+  const rows = arrivals.slice(0, 6).map((a) => {
+    const lv = liveryOf(a.flight, a.hex)
+    const onMap = fleet.planes.has(a.hex)
+    const from = a.origin ? `${escapeHtml(a.origin.city || a.origin.code)} (${escapeHtml(a.origin.code)})` : 'Origin unknown'
+    const eta = a.eta <= 1 ? 'landing' : `${a.eta} min`
+    return `<div class="arrival${onMap ? '' : ' far'}${fleet.selected?.hex === a.hex ? ' selected' : ''}" data-hex="${escapeHtml(a.hex)}" title="${onMap ? 'Show on the map' : `${a.nm} nm out, not on the map yet`}"><span class="chip-tail" style="background:linear-gradient(135deg, ${lv.tail} 60%, ${lv.stripe || lv.accent || lv.tail} 60%)"></span><span class="flight">${escapeHtml(a.flight)}</span><span class="eta${a.eta <= 3 ? ' now' : ''}">${eta}</span><span class="from">${from}${a.type ? ' · ' + escapeHtml(a.type) : ''}</span></div>`
+  })
+  $('arrival-list').innerHTML = rows.join('') || `<div class="train-row muted" style="margin-top:8px">${pending ? 'Looking up inbound flights…' : 'No inbound flights in range'}</div>`
+  $('arrivals-updated').textContent = arrivals.length ? 'estimated' : ''
 }
 
 async function pollWeather() {
@@ -237,8 +275,12 @@ function draw(t) {
 
   if (!clean) {
     drawTerminalLabels(night)
-    drawStations(now, night)
+    rail.step(dt, now)
+    rail.draw(ctx, cam, night, occlusion)
+    traffic.step(dt)
+    traffic.draw(ctx, cam, night, now, occlusion, fleet)
     fleet.draw(ctx, cam, night, now)
+    drawStations(now, night)
   }
 
   if (now - opsTick > 2) {
@@ -307,7 +349,7 @@ function sunLight(elevation, azimuth) {
 
 // A bank of cloud hides the edge of the modelled area. Puffs are anchored to
 // the ground and drift slowly round the rim.
-const WORLD = { cx: 0, cy: 0, rx: 3000, ry: 2000 } // set from the map's bounds at start-up
+const WORLD = { cx: 0, cy: 0, rx: 3000, ry: 2000, cut: 1.22 } // set from the map's bounds at start-up
 const puffSprite = (() => {
   const c = document.createElement('canvas')
   c.width = c.height = 128
@@ -337,7 +379,7 @@ function drawCloudBank(now) {
   ctx.rect(0, 0, W, H)
   ctx.save()
   ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5])
-  ctx.ellipse(WORLD.cx, WORLD.cy, WORLD.rx * 1.3, WORLD.ry * 1.3, 0, 0, Math.PI * 2)
+  ctx.ellipse(WORLD.cx, WORLD.cy, WORLD.rx * WORLD.cut, WORLD.ry * WORLD.cut, 0, 0, Math.PI * 2)
   ctx.restore()
   ctx.fillStyle = '#e0e6ed'
   ctx.fill('evenodd')
@@ -694,7 +736,7 @@ function click(x, y) {
   const s = stationAt(x, y)
   if (s) {
     selectedStation = selectedStation === s.key ? null : s.key
-    $('trains').classList.remove('collapsed')
+    setPanel('trains', false)
     renderTrains()
     document.querySelector(`[data-station="${s.key}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     return
@@ -768,14 +810,36 @@ $('pc-follow').onclick = () => {
   follow = !follow
   renderPlaneCard()
 }
-if (window.innerWidth < 640) {
-  $('trains').classList.add('collapsed')
-  $('trains-toggle').setAttribute('aria-expanded', 'false')
+// Side panels fold away to their title. Trains start folded; arrivals start
+// open except on a phone. The reader's own choice is remembered.
+function setPanel(id, collapsed, remember = false) {
+  $(id).classList.toggle('collapsed', collapsed)
+  $(id + '-toggle').setAttribute('aria-expanded', String(!collapsed))
+  if (remember) {
+    try {
+      localStorage.setItem(`tiny.panel.${id}`, collapsed ? '1' : '0')
+    } catch {
+      // storage unavailable: the choice lasts for this visit only
+    }
+  }
 }
-$('trains-toggle').onclick = () => {
-  const el = $('trains')
-  el.classList.toggle('collapsed')
-  $('trains-toggle').setAttribute('aria-expanded', String(!el.classList.contains('collapsed')))
+for (const [id, byDefault] of [['arrivals', window.innerWidth < 640], ['trains', true]]) {
+  let saved = null
+  try {
+    saved = localStorage.getItem(`tiny.panel.${id}`)
+  } catch {
+    saved = null
+  }
+  setPanel(id, saved == null ? byDefault : saved === '1')
+  $(id + '-toggle').onclick = () => setPanel(id, !$(id).classList.contains('collapsed'), true)
+}
+$('arrival-list').onclick = (e) => {
+  const row = e.target.closest('[data-hex]')
+  const p = row && fleet.planes.get(row.dataset.hex)
+  if (!p) return
+  select(p)
+  follow = true
+  renderArrivals()
 }
 $('open-about').onclick = () => $('about').showModal()
 $('open-collection').onclick = () => {
@@ -791,7 +855,7 @@ for (const d of document.querySelectorAll('dialog')) {
 window.addEventListener('resize', resize)
 
 // handle for debugging from the console / automated checks
-window.__tiny = { fleet, cam, renderMs: 0 }
+window.__tiny = { fleet, cam, renderMs: 0, get traffic() { return traffic }, get map() { return map }, get rail() { return rail } }
 
 boot().catch((err) => {
   console.error(err)
