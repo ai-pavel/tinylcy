@@ -525,15 +525,21 @@ async function sendJson(req, res, value, headers = {}) {
 // Who is asking. Behind a proxy the socket's address is the proxy's, so the
 // visitor's comes from a header:
 //   CLIENT_IP_HEADER=cf-connecting-ip   a header holding just the visitor's address
-//   TRUST_PROXY=1 (or "first")          the first address in X-Forwarded-For
-//   TRUST_PROXY=last                    the last one
+//   TRUST_PROXY=<n>                     n proxies stand in front: each appends
+//                                       the address it was called from to
+//                                       X-Forwarded-For, so the visitor's is the
+//                                       n-th from the end. Whatever a visitor
+//                                       puts in the header himself ends up
+//                                       further left and is ignored.
+//   TRUST_PROXY=first                   the first address (a visitor can forge it)
 // GET /api/whoami shows what the server makes of the request it is given.
 function clientOf(req) {
   const named = process.env.CLIENT_IP_HEADER && req.headers[process.env.CLIENT_IP_HEADER.toLowerCase()]
   if (named) return String(named).split(',')[0].trim()
   if (process.env.TRUST_PROXY) {
     const hops = String(req.headers['x-forwarded-for'] || '').split(',').map((h) => h.trim()).filter(Boolean)
-    if (hops.length) return process.env.TRUST_PROXY === 'last' ? hops.at(-1) : hops[0]
+    const n = Number(process.env.TRUST_PROXY)
+    if (hops.length) return (Number.isInteger(n) && n > 0 ? hops.at(-n) : hops[0]) || hops[0]
   }
   return req.socket.remoteAddress || '?'
 }
@@ -560,7 +566,8 @@ async function api(path, req, res) {
   // a page polls about 35 times a minute; this leaves room for several tabs
   stats.api++
   if (path === '/api/whoami') {
-    return send(res, 200, { client: who, forwardedFor: req.headers['x-forwarded-for'] || null, socket: req.socket.remoteAddress || null, header: process.env.CLIENT_IP_HEADER || null, trustProxy: process.env.TRUST_PROXY || null }, undefined, { 'cache-control': 'no-store' })
+    const seen = Object.fromEntries(['cf-connecting-ip', 'true-client-ip', 'x-real-ip', 'x-forwarded-proto'].map((h) => [h, req.headers[h] || null]))
+    return send(res, 200, { client: who, forwardedFor: req.headers['x-forwarded-for'] || null, ...seen, socket: req.socket.remoteAddress || null, header: process.env.CLIENT_IP_HEADER || null, trustProxy: process.env.TRUST_PROXY || null }, undefined, { 'cache-control': 'no-store' })
   }
   if (!allowVisitor('api', who, 240, 80)) return send(res, 429, { error: 'too many requests' }, undefined, { 'retry-after': '10' })
   try {

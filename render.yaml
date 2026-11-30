@@ -14,10 +14,11 @@ services:
     healthCheckPath: /healthz
     autoDeployTrigger: commit # deploy on every push to the branch
     envVars:
-      # Render sits in front of the server: take the visitor's address from the
-      # forwarding header, so rate limits apply per visitor.
+      # Two proxies stand in front of the server (Cloudflare, then Render's
+      # own): the visitor's address is the third from the end of
+      # X-Forwarded-For. Check with /api/whoami after deploying.
       - key: TRUST_PROXY
-        value: "1"
+        value: "3"
     # Uncomment once the domain is bought; the www form is redirected automatically.
     # domains:
     #   - example.com
