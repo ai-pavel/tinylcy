@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "A small live isometric model of London City Airport",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "start": "node server.js",

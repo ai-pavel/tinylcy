@@ -50,3 +50,13 @@ refills within a couple of minutes.
 Map data © OpenStreetMap contributors (ODbL). Aircraft: adsb.fi open data.
 Routes: adsbdb. Trains: Powered by TfL Open Data. Weather: aviationweather.gov.
 Not affiliated with London City Airport. Not for navigation.
+
+## License
+
+The code is under the MIT License (see `LICENSE`).
+
+`data/eglc.json` is not covered by it: it is derived from OpenStreetMap and is
+made available under the Open Database License (ODbL),
+https://opendatacommons.org/licenses/odbl/ — © OpenStreetMap contributors.
+The live data the site shows belongs to its sources and is subject to their
+terms.
