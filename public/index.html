@@ -39,10 +39,6 @@
         <span class="chip-label">Weather</span>
         <span class="chip-value" id="weather-value">…</span>
       </div>
-      <div class="card chip" id="runways">
-        <span class="chip-label">Runways</span>
-        <span class="chip-value" id="runways-value">watching…</span>
-      </div>
     </div>
 
     <aside class="card" id="plane-card" hidden>
@@ -97,7 +93,6 @@
       <button class="icon-btn" id="zoom-out" title="Zoom out (−)">－</button>
       <button class="icon-btn" id="rot-left" title="Rotate (Q)">⟲</button>
       <button class="icon-btn" id="rot-right" title="Rotate (E)">⟳</button>
-      <button class="icon-btn" id="labels" title="Labels (L)">Aa</button>
       <button class="icon-btn" id="time-mode" title="Time of day (N)">◐</button>
       <button class="icon-btn" id="open-collection" title="Collection">★</button>
       <button class="icon-btn" id="open-about" title="About">i</button>
@@ -117,12 +112,13 @@
         <h2>About Tiny LCY</h2>
         <button class="icon-btn" data-close aria-label="Close">✕</button>
       </div>
-      <p>A small live isometric model of London City Airport in the Royal Docks. Aircraft positions come from ADS-B receivers and are updated every few seconds; DLR trains are placed from TfL's live arrival predictions (their positions between stations are estimates); the weather, runway lights and time of day follow the real airport.</p>
+      <p>A small live isometric model of London City Airport in the Royal Docks. Aircraft positions come from ADS-B receivers and are updated every few seconds; only aircraft using this airport are shown, not the traffic passing overhead; DLR trains are placed from TfL's live arrival predictions (their positions between stations are estimates); the weather, runway lights and time of day follow the real airport.</p>
       <h3>Controls</h3>
       <ul class="help">
         <li><b>Drag</b> to pan · <b>scroll / pinch</b> to zoom</li>
-        <li><b>Q / E</b> rotate · <b>L</b> labels · <b>N</b> day / night / live</li>
+        <li><b>Q / E</b> rotate · <b>N</b> day / night / live</li>
         <li><b>Click</b> an aircraft or a station · <b>F</b> follow · <b>Esc</b> deselect</li>
+        <li><b>H</b> hide or show the panels</li>
       </ul>
       <h3>Data</h3>
       <ul class="help">

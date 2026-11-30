@@ -561,7 +561,8 @@ a {
   }
 }
 
-/* bare map for tile rendering (?clean=1) */
+/* bare map for tile rendering (?clean=1); panels hidden with the H key */
+body.bare > :not(canvas),
 body.clean > :not(canvas) {
   display: none !important;
 }
@@ -582,4 +583,24 @@ body.clean > :not(canvas) {
   background: rgba(255, 107, 53, 0.18);
   box-shadow: 0 0 0 4px rgba(255, 107, 53, 0.18);
   border-radius: 6px;
+}
+
+/* a phone held sideways: little height to spare */
+@media (max-height: 480px) {
+  .title {
+    padding: 10px 14px;
+  }
+  .title h1 {
+    font-size: 21px;
+  }
+  .title p {
+    display: none;
+  }
+  .left-stack {
+    max-height: calc(100vh - 100px);
+    width: 260px;
+  }
+  .controls {
+    grid-template-columns: repeat(4, 40px);
+  }
 }

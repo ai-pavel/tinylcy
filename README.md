@@ -42,7 +42,6 @@ refills within a couple of minutes.
 | `public/js/trains.js` | DLR trains on the map: finds the two running tracks in the OSM rails and places trains from TfL arrival predictions |
 | `public/js/vehicles.js` | Ground traffic (set dressing, not live): service vehicles on airside roads, turnaround equipment round parked aircraft |
 | `public/js/airlines.js` | Livery colours, aircraft dimensions |
-| `public/js/ops.js` | Runway-in-use detection from traffic |
 | `public/js/sky.js` | Sun position, night tint, rain/snow/mist, cloud shadows |
 | `public/js/main.js` | App loop, UI panels, input, collection |
 

@@ -144,7 +144,6 @@ export class Fleet {
     this.planes = new Map()
     this.hits = []
     this.selected = null
-    this.labels = true
     this.stands = null
     this.occlusion = null // set by the app once the map has loaded
     this.sun = { sx: -0.5, sy: -0.8, reach: 1, strength: 1 }
@@ -221,7 +220,7 @@ export class Fleet {
     for (const h of this.hits) {
       const p = h.plane
       const selected = p === this.selected
-      if (!selected && !(this.labels && (cam.scale > 0.22 || !p.ground))) continue
+      if (!selected && cam.scale <= 0.22 && p.ground) continue // zoomed far out, parked aircraft go unlabelled
       const text = p.callsign
       const x = h.x
       const y = h.y - Math.min(h.r, 34) - 11

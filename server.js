@@ -19,6 +19,7 @@ const PUBLIC = join(ROOT, 'public')
 const UA = 'tiny-airport/0.1'
 
 const ARP = AIRPORT.origin
+const M_LON = 111_320 * Math.cos((ARP.lat * Math.PI) / 180) // metres per degree of longitude here
 
 // Ground vehicles and fixed transmitters that are not aircraft.
 const NOT_AIRCRAFT_TYPES = new Set(['GND', 'TWR', 'SERV', 'TEST', 'BALL'])
@@ -162,6 +163,29 @@ setInterval(() => {
 
 // ---- data sources ------------------------------------------------------------
 
+// Is this aircraft anything to do with this airport? London's sky is full of
+// traffic for Heathrow and elsewhere passing overhead: only these are shown.
+//  - on the ground here;
+//  - a flight the arrivals or departures board has matched to this airport;
+//  - low and close: on the approach or the climb-out, whatever its route.
+// Once shown, an aircraft stays for a couple of minutes, so that one hovering
+// about a limit does not blink in and out.
+const boardFlights = new Set() // hex codes on the arrivals and departures boards
+const shownUntil = new Map() // hex → time until which it is kept
+const NEAR_NM = 6, LOW_FT = 3500
+function ours(a, ground) {
+  const nm = Math.hypot((ARP.lon - a.lon) * M_LON, (ARP.lat - a.lat) * 111_320) / 1852
+  const alt = ground ? 0 : typeof a.alt_baro === 'number' ? a.alt_baro : a.alt_geom ?? 99999
+  const now = Date.now()
+  if (process.env.ALL_TRAFFIC || (ground ? nm < 2 : boardFlights.has(a.hex) || (nm < NEAR_NM && alt < LOW_FT))) {
+    shownUntil.set(a.hex, now + 120_000)
+    return true
+  }
+  if (shownUntil.get(a.hex) > now && nm < NEAR_NM * 2) return true
+  shownUntil.delete(a.hex)
+  return false
+}
+
 const aircraft = cached('aircraft', 4000, async () => {
   const data = await adsbfi(`lat/${ARP.lat}/lon/${ARP.lon}/dist/${AIRPORT.trafficRadiusNm}`)
   const list = []
@@ -171,6 +195,7 @@ const aircraft = cached('aircraft', 4000, async () => {
     if (a.category && a.category.startsWith('C')) continue // surface vehicles, obstacles
     if (a.seen_pos > 60) continue
     const ground = a.alt_baro === 'ground'
+    if (!ours(a, ground)) continue
     list.push({
       hex: a.hex,
       flight: (a.flight || '').trim() || null,
@@ -364,7 +389,6 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 // callsign's usual route (adsbdb) ends at this airport. Route lookups are
 // cached and rationed, so the list fills in over the first minute or two.
 const HOME_CARRIERS = new Set(['CFE', 'BAW', 'KLC', 'KLM', 'SWR', 'CLH', 'DLH', 'LGL', 'ITY', 'EIN', 'LOG', 'OAW', 'LOT', 'AUR', 'SUS', 'TAP', 'AEE'])
-const M_LON = 111_320 * Math.cos((ARP.lat * Math.PI) / 180)
 const airborneSince = new Map() // hex → when it was first seen in the air after being on the ground here
 const DEMO_DESTINATIONS = { CFE31V: ['EDI', 'Edinburgh'], CLH5KA: ['FRA', 'Frankfurt'], OAW83K: ['ZRH', 'Zurich'], CFE21P: ['AMS', 'Amsterdam'], SWR45K: ['GVA', 'Geneva'], KLC70M: ['AMS', 'Amsterdam'] }
 const DEMO_ORIGINS = { CFE8478: ['EDI', 'Edinburgh'], KLC987: ['AMS', 'Amsterdam'], SWR46Z: ['ZRH', 'Zurich'], LGL4593: ['LUX', 'Luxembourg'] }
@@ -434,6 +458,8 @@ const arrivals = cached('arrivals', 15_000, async () => {
     }
   }
   list.sort((p, q) => p.eta - q.eta)
+  boardFlights.clear()
+  for (const f of list) boardFlights.add(f.hex)
 
   // Departures: those of the candidates whose usual route starts here.
   const departures = []
@@ -464,6 +490,7 @@ const arrivals = cached('arrivals', 15_000, async () => {
     departures.push({ hex: c.a.hex, flight: c.cs, airline: r.airline, destination: r.destination ? { code: r.destination.iata || r.destination.icao, city: r.destination.city || r.destination.name } : null, type: c.a.t || null, status, rank, since })
   }
   for (const [hex, t] of airborneSince) if (nowS - t > 1800) airborneSince.delete(hex)
+  for (const f of departures) boardFlights.add(f.hex)
   departures.sort((p, q) => p.rank - q.rank || (p.since ?? 0) - (q.since ?? 0))
 
   return { fetched: new Date().toISOString(), pending: unknown(candidates).length > 0, arrivals: list.slice(0, 10), departures: departures.slice(0, 8) }

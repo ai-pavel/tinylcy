@@ -2,7 +2,6 @@ import { Camera } from './camera.js'
 import { MapLayer } from './map-layer.js'
 import { Fleet } from './aircraft.js'
 import { AIRLINES, liveryOf } from './airlines.js'
-import { RunwayOps } from './ops.js'
 import { WeatherFx, nightFactor, skyTint, sunPosition } from './sky.js'
 import { TileLayer } from './tiles.js'
 import { AIRPORT } from './airport.js'
@@ -22,7 +21,6 @@ let tiles = null // the painted map: tiles made by a worker
 let occlusion = null
 let traffic = null
 let rail = null
-let ops = null
 let dpr = 1
 let stations = []
 let trains = []
@@ -54,10 +52,12 @@ function resize() {
 }
 
 function fitView() {
-  cam.cx = 0
-  cam.cy = 0
+  // a narrow screen cannot show the whole runway: centre on the terminal instead
+  cam.cx = cam.width < 640 ? -330 : 0
+  cam.cy = cam.width < 640 ? -40 : 0
   // roughly fit the runway and its surroundings (≈ 2.4 km) across the screen
-  cam.scale = clamp(cam.width / 2400, 0.2, 1.2)
+  // (on a tall phone screen the height decides, or the map would be a thin band between clouds)
+  cam.scale = clamp(Math.max(cam.width / 2400, cam.height / 2300), 0.2, 1.2)
   // optional deep-link: ?zoom=1.2&x=-1500&y=200&rot=25&time=day
   const q = new URLSearchParams(location.search)
   if (q.has('zoom')) cam.scale = clamp(Number(q.get('zoom')) || cam.scale, minScale(), 6)
@@ -84,7 +84,6 @@ async function boot() {
   // ?worker=0 paints the map on the page itself, as browsers without worker canvases do
   tiles = new TileLayer({ mapUrl, data, map, bounds: map.bounds, useWorker: new URLSearchParams(location.search).get('worker') !== '0', onFirstPaint: loaded })
   setTimeout(loaded, 8000) // never leave the loading screen up for good
-  ops = new RunwayOps(map.runways)
   fleet.stands = map.stands
   occlusion = new Occlusion(map)
   fleet.occlusion = occlusion
@@ -211,7 +210,6 @@ async function pollWeather() {
 // ---- frame -----------------------------------------------------------------
 
 let lastFrame = performance.now()
-let opsTick = 0
 let uiTick = 0
 
 function frame(t) {
@@ -299,11 +297,6 @@ function draw(t) {
     drawStations(now, night)
   }
 
-  if (now - opsTick > 2) {
-    opsTick = now
-    ops.observe(fleet, now)
-    renderRunways()
-  }
   if (now - uiTick > 0.5) {
     uiTick = now
     renderStats()
@@ -371,7 +364,7 @@ function drawCloudBank(now) {
 }
 
 function drawTerminalLabels(night) {
-  if (cam.scale < 0.14) return
+  if (cam.scale < 0.45) return // zoomed out it only gets in the way of the aircraft
   ctx.font = '800 12px Nunito, system-ui, sans-serif'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
@@ -454,17 +447,6 @@ function renderStats() {
   $('clock').textContent =
     new Date().toLocaleTimeString('en-GB', { timeZone: AIRPORT.timezone, hour: '2-digit', minute: '2-digit' }) + ' London'
   document.querySelector('.dot').classList.toggle('stale', nowSec() - lastDataAt > 20)
-}
-
-function renderRunways() {
-  const s = ops.summary()
-  const el = $('runways-value')
-  if (!s.arr && !s.dep) {
-    el.textContent = 'No recent movements'
-    return
-  }
-  el.textContent = [s.arr && `Landing ${s.arr}`, s.dep && `Departing ${s.dep}`].filter(Boolean).join(' · ')
-  $('runways').title = s.direction ? `${s.direction} operations` : ''
 }
 
 function renderWeather(m) {
@@ -764,7 +746,7 @@ canvas.addEventListener(
 // How far out the view may go: a little over three kilometres across, the airport and
 // its surroundings. Further out there is only cloud, and aircraft passing by
 // that have nothing to do with this airport.
-const minScale = () => clamp(cam.width / 3300, 0.2, 0.7)
+const minScale = () => clamp(Math.max(cam.width / 3300, cam.height / 2900), 0.2, 0.7)
 
 function zoomAt(px, py, k) {
   const next = clamp(cam.scale * k, minScale(), 6)
@@ -791,10 +773,6 @@ function cycleTime() {
   $('time-mode').textContent = { live: '◐', day: '☀', night: '☾' }[timeMode]
 }
 
-function toggleLabels() {
-  fleet.labels = !fleet.labels
-  $('labels').classList.toggle('on', fleet.labels)
-}
 
 window.addEventListener('keydown', (e) => {
   if (e.target.closest?.('input, textarea') || e.metaKey || e.ctrlKey) return
@@ -803,12 +781,15 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === '-' || e.key === '_') zoomAt(c.x, c.y, 0.8)
   else if (e.key === 'q' || e.key === 'Q') rotate(-15)
   else if (e.key === 'e' || e.key === 'E') rotate(15)
-  else if (e.key === 'l' || e.key === 'L') toggleLabels()
   else if (e.key === 'n' || e.key === 'N') cycleTime()
   else if ((e.key === 'f' || e.key === 'F') && fleet.selected) follow = !follow
+  else if (e.key === 'h' || e.key === 'H') document.body.classList.toggle('bare') // hide or show every panel
   else if (e.key === 'Escape') {
-    select(null)
-    selectTrain(null)
+    if (document.body.classList.contains('bare')) document.body.classList.remove('bare')
+    else {
+      select(null)
+      selectTrain(null)
+    }
   }
   else return
   e.preventDefault()
@@ -818,8 +799,6 @@ $('zoom-in').onclick = () => zoomAt(cam.width / 2, cam.height / 2, 1.35)
 $('zoom-out').onclick = () => zoomAt(cam.width / 2, cam.height / 2, 1 / 1.35)
 $('rot-left').onclick = () => rotate(-15)
 $('rot-right').onclick = () => rotate(15)
-$('labels').onclick = toggleLabels
-$('labels').classList.add('on')
 $('time-mode').onclick = cycleTime
 $('pc-close').onclick = () => select(null)
 $('pc-follow').onclick = () => {
@@ -839,7 +818,8 @@ function setPanel(id, collapsed, remember = false) {
     }
   }
 }
-for (const [id, byDefault] of [['arrivals', window.innerWidth < 640], ['departures', window.innerWidth < 640], ['trains', true]]) {
+const smallScreen = Math.min(window.innerWidth, window.innerHeight) < 640 // a phone, either way up
+for (const [id, byDefault] of [['arrivals', smallScreen], ['departures', smallScreen], ['trains', true]]) {
   let saved = null
   try {
     saved = localStorage.getItem(`tiny.panel.${id}`)
