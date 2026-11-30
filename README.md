@@ -84,6 +84,14 @@ visitor's address as Cloudflare reports it; `/api/whoami` shows what the server 
 the server's memory. The route cache in `.cache/` is lost on each deploy and
 refills within a couple of minutes.
 
+## Visit counts
+
+The server counts page views and visitors per day itself: no cookies, no
+third-party analytics. A visitor is an address hashed with a salt that lives
+only in memory and changes daily. Set `STATS_KEY` and read
+`/api/stats?key=<key>`; the day's running total is also written to the log
+every hour, because `.cache/` does not survive a redeploy.
+
 ## Layout
 
 | Path | What |

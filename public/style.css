@@ -363,7 +363,7 @@ a {
   display: flex;
   width: 100%;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   font-weight: 800;
   font-size: 15px;
   cursor: pointer;
@@ -379,7 +379,9 @@ a {
 }
 .station.highlight {
   background: rgba(255, 107, 53, 0.14);
-  box-shadow: 0 0 0 6px rgba(255, 107, 53, 0.14);
+  margin-left: -6px;
+  margin-right: -6px;
+  padding: 2px 6px;
 }
 .station-name {
   font-weight: 800;
@@ -537,12 +539,21 @@ a {
     min-width: 0;
     padding: 6px 10px;
   }
+  /* on a phone the panels keep their full height and the stack scrolls as one:
+     squeezed panels cut their last line off */
   .left-stack {
     bottom: auto;
     top: 104px;
-    max-height: 45vh;
+    max-height: calc(100vh - 104px - 216px);
     max-width: calc(100vw - 32px);
     width: 280px;
+    overflow-y: auto;
+    pointer-events: auto;
+    border-radius: var(--radius);
+  }
+  .left-stack .panel {
+    flex: none;
+    overflow: visible;
   }
   .pc-grid {
     grid-template-columns: auto 1fr auto 1fr;
@@ -567,9 +578,19 @@ body.bare > :not(canvas) {
 }
 
 /* fold marker on the side panels */
+/* the marker is a fixed square centred on the title's line, so it stays level when it turns */
+.trains-head > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
 .chev {
-  display: inline-block;
-  width: 16px;
+  display: inline-grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  font-size: 11px;
+  line-height: 1;
   color: var(--muted);
   transition: transform 0.15s;
 }
@@ -578,10 +599,12 @@ body.bare > :not(canvas) {
 }
 
 /* the service a selected train belongs to */
+/* the highlight stays inside its own row: it widens sideways only */
 .train-row.selected {
   background: rgba(255, 107, 53, 0.18);
-  box-shadow: 0 0 0 4px rgba(255, 107, 53, 0.18);
   border-radius: 6px;
+  margin: 0 -6px;
+  padding: 0 6px;
 }
 
 /* a phone held sideways: little height to spare */

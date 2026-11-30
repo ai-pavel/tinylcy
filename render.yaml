@@ -24,6 +24,9 @@ services:
       # still needed so that X-Forwarded-Proto is believed (https in link previews)
       - key: TRUST_PROXY
         value: "2"
+      # the key for /api/stats?key=… (visit counts); Render makes one up, read it in the dashboard
+      - key: STATS_KEY
+        generateValue: true
     # Uncomment once the domain is bought; the www form is redirected automatically.
     # domains:
     #   - example.com

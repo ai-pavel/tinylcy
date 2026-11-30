@@ -10,6 +10,7 @@ import { writeFileSync, mkdirSync } from 'node:fs'
 import { extname, join, normalize, sep } from 'node:path'
 import { brotliCompress, gzip, constants as zlib } from 'node:zlib'
 import { promisify } from 'node:util'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { AIRPORT } from './public/js/airport.js'
 import { fileURLToPath } from 'node:url'
 
@@ -152,6 +153,7 @@ setInterval(() => {
 setInterval(() => {
   const s = stats
   stats = newStats()
+  if (s.visitors.size) today().peak = Math.max(today().peak, s.visitors.size)
   if (!s.api && !s.files) return // nobody came by: nothing to say
   const bag = (b) => Object.entries(b).map(([k, v]) => `${k.replace('opendata.', '').replace('api.', '')}:${v}`).join(' ') || '-'
   console.log(
@@ -373,11 +375,91 @@ async function saveRoutes() {
   }
 }
 setInterval(saveRoutes, 30_000).unref()
+
+// ---- visits -----------------------------------------------------------------
+
+// A count of visits per day, kept without cookies or any third party.
+//  - A view is a request for the page itself by something that looks like a browser.
+//  - A visitor is counted once a day: the address is hashed with a random salt
+//    that lives only in memory and changes daily, so neither the address nor a
+//    lasting identifier is ever stored.
+//  - Referrers are kept as host names only; countries come from Cloudflare.
+// Read it at /api/stats?key=…, with the key set in STATS_KEY.
+const VISITS_FILE = join(ROOT, '.cache', 'visits.json')
+const BOT = /bot|crawl|spider|slurp|preview|monitor|uptime|curl|wget|python|headless|lighthouse|facebookexternalhit|whatsapp|telegram|slack|discord/i
+const visits = new Map() // 'YYYY-MM-DD' (airport time) → { views, visitors, peak, referrers, countries }
+let visitsDirty = false
+let salt = { day: '', value: '', seen: new Set() }
+const dayNow = () => new Date().toLocaleDateString('en-CA', { timeZone: AIRPORT.timezone })
+function today() {
+  const day = dayNow()
+  if (!visits.has(day)) {
+    visits.set(day, { views: 0, visitors: 0, peak: 0, referrers: {}, countries: {} })
+    for (const old of [...visits.keys()].sort().slice(0, -90)) visits.delete(old) // keep three months
+  }
+  if (salt.day !== day) salt = { day, value: randomBytes(16).toString('hex'), seen: new Set() }
+  return visits.get(day)
+}
+function pageView(req, who) {
+  if (BOT.test(req.headers['user-agent'] || '') || !/text\/html/.test(req.headers.accept || '')) return
+  const d = today()
+  d.views++
+  const id = createHash('sha256').update(salt.value + who).digest('base64').slice(0, 16)
+  if (!salt.seen.has(id)) {
+    salt.seen.add(id)
+    d.visitors++
+    // where a visitor came from and from which country: once per visitor
+    let from = '(direct)'
+    try {
+      const host = new URL(req.headers.referer).host
+      if (host && host !== req.headers.host) from = host.slice(0, 80)
+      else if (host) from = null // moving round the site itself
+    } catch {
+      // no referrer
+    }
+    if (from) count(d.referrers, from)
+    const country = String(req.headers['cf-ipcountry'] || '').slice(0, 2).toUpperCase()
+    if (/^[A-Z]{2}$/.test(country)) count(d.countries, country)
+  }
+  visitsDirty = true
+}
+const top = (bag, n) => Object.entries(bag).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${k} ${v}`).join(', ') || '-'
+const visitsLine = () => {
+  const d = today()
+  return `visits ${dayNow()}: ${d.views} views, ${d.visitors} visitors, peak ${d.peak} at once; from ${top(d.referrers, 6)}; countries ${top(d.countries, 8)}`
+}
+async function loadVisits() {
+  try {
+    for (const [day, d] of JSON.parse(await readFile(VISITS_FILE, 'utf8'))) visits.set(day, d)
+  } catch {
+    // none saved yet
+  }
+}
+async function saveVisits() {
+  if (!visitsDirty) return
+  visitsDirty = false
+  try {
+    await mkdir(join(ROOT, '.cache'), { recursive: true })
+    await writeFile(VISITS_FILE + '.tmp', JSON.stringify([...visits]))
+    await rename(VISITS_FILE + '.tmp', VISITS_FILE)
+  } catch (err) {
+    console.warn('visits: could not save:', err.message)
+  }
+}
+setInterval(saveVisits, 60_000).unref()
+// the day's running total goes to the log every hour: the log outlives a redeploy, the file does not
+let visitsLogged = ''
+setInterval(() => {
+  const line = visitsLine()
+  if (today().views && line !== visitsLogged) console.log(new Date().toISOString(), (visitsLogged = line))
+}, 3600_000).unref()
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     try {
       mkdirSync(join(ROOT, '.cache'), { recursive: true })
       writeFileSync(ROUTE_FILE, routesToSave())
+      writeFileSync(VISITS_FILE, JSON.stringify([...visits]))
+      if (today().views) console.log(new Date().toISOString(), visitsLine())
     } catch {
       // nothing more to be done on the way out
     }
@@ -592,6 +674,15 @@ async function api(path, req, res) {
   const who = clientOf(req)
   // a page polls about 35 times a minute; this leaves room for several tabs
   stats.api++
+  if (path === '/api/stats') {
+    // only for whoever holds the key; without one configured the address does not exist
+    const key = process.env.STATS_KEY || ''
+    const given = new URL(req.url, 'http://x').searchParams.get('key') || ''
+    const a = createHash('sha256').update(key).digest(), b = createHash('sha256').update(given).digest()
+    if (!key || !timingSafeEqual(a, b)) return send(res, 404, { error: 'not found' })
+    today()
+    return send(res, 200, { timezone: AIRPORT.timezone, days: Object.fromEntries([...visits].sort().reverse()) }, undefined, { 'cache-control': 'no-store' })
+  }
   if (path === '/api/whoami') {
     const seen = Object.fromEntries(['cf-connecting-ip', 'true-client-ip', 'x-real-ip', 'x-forwarded-proto'].map((h) => [h, req.headers[h] || null]))
     return send(res, 200, { client: who, forwardedFor: req.headers['x-forwarded-for'] || null, ...seen, socket: req.socket.remoteAddress || null, header: process.env.CLIENT_IP_HEADER || null, trustProxy: process.env.TRUST_PROXY || null }, undefined, { 'cache-control': 'no-store' })
@@ -688,6 +779,7 @@ async function file(path, req, res) {
     }
     const headers = { 'cache-control': 'no-cache', 'last-modified': stamp }
     if (rel === '/index.html') {
+      pageView(req, who)
       // link previews need absolute addresses: the page is told where it is served from
       const host = /^[\w.:-]+$/.test(req.headers.host || '') ? req.headers.host : ''
       const proto = (process.env.TRUST_PROXY && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim()) || 'http'
@@ -725,4 +817,5 @@ createServer((req, res) => {
 }).listen(PORT, () => console.log(`${AIRPORT.title} → http://localhost:${PORT}`))
 
 loadRoutes()
+loadVisits()
 warmUp()
