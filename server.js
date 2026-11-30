@@ -109,18 +109,61 @@ setInterval(() => {
 }, 60_000).unref()
 
 async function getJson(url) {
-  const res = await fetch(url, {
-    headers: { 'user-agent': UA, accept: 'application/json' },
-    signal: AbortSignal.timeout(10_000),
-  })
-  if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`)
-  return res.json()
+  const host = new URL(url).host
+  try {
+    const res = await fetch(url, {
+      headers: { 'user-agent': UA, accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`)
+    const json = await res.json()
+    count(stats.upstreamOk, host)
+    return json
+  } catch (err) {
+    count(stats.upstreamFail, host)
+    throw err
+  }
 }
+
+// adsb.fi allows one request a second: requests are spaced out, never bunched.
+// Its v3 endpoint names the list `ac` and gives `now` in milliseconds.
+let adsbfiNext = 0
+async function adsbfi(path) {
+  const wait = Math.max(0, adsbfiNext - Date.now())
+  adsbfiNext = Math.max(Date.now(), adsbfiNext) + 1200
+  if (wait) await new Promise((r) => setTimeout(r, wait))
+  const data = await getJson(`https://opendata.adsb.fi/api/v3/${path}`)
+  return { now: data.now / 1000, aircraft: data.ac || [] }
+}
+
+// ---- what the server is doing, one log line a minute ------------------------
+
+const newStats = () => ({ api: 0, files: 0, limited: 0, errors: 0, bytes: 0, visitors: new Set(), upstreamOk: {}, upstreamFail: {}, lag: 0 })
+let stats = newStats()
+const count = (bag, key) => (bag[key] = (bag[key] || 0) + 1)
+let lagTick = performance.now()
+setInterval(() => {
+  // how late this timer fires is how long something held the event loop
+  const now = performance.now()
+  stats.lag = Math.max(stats.lag, now - lagTick - 500)
+  lagTick = now
+}, 500).unref()
+setInterval(() => {
+  const s = stats
+  stats = newStats()
+  if (!s.api && !s.files) return // nobody came by: nothing to say
+  const bag = (b) => Object.entries(b).map(([k, v]) => `${k.replace('opendata.', '').replace('api.', '')}:${v}`).join(' ') || '-'
+  console.log(
+    `${new Date().toISOString()} 1m: requests ${s.api + s.files} (api ${s.api}, files ${s.files}), visitors ${s.visitors.size}, ` +
+      `429s ${s.limited}, 5xx ${s.errors}, sent ${(s.bytes / 1e6).toFixed(1)} MB, upstream ok ${bag(s.upstreamOk)} failed ${bag(s.upstreamFail)}, ` +
+      `loop lag ${Math.round(s.lag)} ms, memory ${Math.round(process.memoryUsage.rss() / 1e6)} MB`,
+  )
+}, 60_000).unref()
 
 // ---- data sources ------------------------------------------------------------
 
-const aircraft = cached('aircraft', 2000, async () => {
-  const data = await getJson(`https://opendata.adsb.fi/api/v2/lat/${ARP.lat}/lon/${ARP.lon}/dist/${AIRPORT.trafficRadiusNm}`)
+const aircraft = cached('aircraft', 4000, async () => {
+  const data = await adsbfi(`lat/${ARP.lat}/lon/${ARP.lon}/dist/${AIRPORT.trafficRadiusNm}`)
   const list = []
   for (const a of data.aircraft || []) {
     if (a.lat == null || a.lon == null) continue
@@ -256,6 +299,7 @@ function route(callsign) {
         headers: { 'user-agent': UA, accept: 'application/json' },
         signal: AbortSignal.timeout(10_000),
       })
+      count(res.ok || res.status === 404 ? stats.upstreamOk : stats.upstreamFail, 'adsbdb.com')
       if (res.ok) {
         const r = (await res.json())?.response?.flightroute
         if (r) {
@@ -326,7 +370,7 @@ const DEMO_DESTINATIONS = { CFE31V: ['EDI', 'Edinburgh'], CLH5KA: ['FRA', 'Frank
 const DEMO_ORIGINS = { CFE8478: ['EDI', 'Edinburgh'], KLC987: ['AMS', 'Amsterdam'], SWR46Z: ['ZRH', 'Zurich'], LGL4593: ['LUX', 'Luxembourg'] }
 
 const arrivals = cached('arrivals', 15_000, async () => {
-  const data = await getJson(`https://opendata.adsb.fi/api/v2/lat/${ARP.lat}/lon/${ARP.lon}/dist/120`)
+  const data = await adsbfi(`lat/${ARP.lat}/lon/${ARP.lon}/dist/120`)
   const candidates = []
   for (const a of data.aircraft || []) {
     const cs = (a.flight || '').trim()
@@ -399,7 +443,7 @@ const arrivals = cached('arrivals', 15_000, async () => {
     const hit = knownRoute(c.cs)
     if (!demo && !hit) continue
     const r = demo ? { airline: null, origin: { icao: AIRPORT.icao }, destination: { iata: demo[0], city: demo[1] } } : hit.value
-    if (r?.origin?.icao !== AIRPORT.icao) continue
+    if (r?.origin?.icao !== AIRPORT.icao || r.destination?.icao === AIRPORT.icao) continue // a route on record as LCY to LCY is a data error
     let status, rank, since = null
     if (c.ground) {
       airborneSince.delete(c.a.hex)
@@ -434,13 +478,18 @@ const TYPES = {
   '.json': 'application/json',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
   '.webp': 'image/webp',
   '.ico': 'image/x-icon',
 }
 
 function send(res, status, body, type = 'application/json', extra = {}) {
+  const out = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)
+  if (status === 429) stats.limited++
+  else if (status >= 500) stats.errors++
+  stats.bytes += Buffer.byteLength(out)
   res.writeHead(status, { 'content-type': type, ...extra })
-  res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body))
+  res.end(out)
 }
 
 // ---- compression -------------------------------------------------------------
@@ -473,12 +522,47 @@ async function sendJson(req, res, value, headers = {}) {
 
 // ---- api ---------------------------------------------------------------------
 
-const clientOf = (req) => (process.env.TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || '?'
+// Who is asking. Behind a proxy the socket's address is the proxy's, so the
+// visitor's comes from a header:
+//   CLIENT_IP_HEADER=cf-connecting-ip   a header holding just the visitor's address
+//   TRUST_PROXY=1 (or "first")          the first address in X-Forwarded-For
+//   TRUST_PROXY=last                    the last one
+// GET /api/whoami shows what the server makes of the request it is given.
+function clientOf(req) {
+  const named = process.env.CLIENT_IP_HEADER && req.headers[process.env.CLIENT_IP_HEADER.toLowerCase()]
+  if (named) return String(named).split(',')[0].trim()
+  if (process.env.TRUST_PROXY) {
+    const hops = String(req.headers['x-forwarded-for'] || '').split(',').map((h) => h.trim()).filter(Boolean)
+    if (hops.length) return process.env.TRUST_PROXY === 'last' ? hops.at(-1) : hops[0]
+  }
+  return req.socket.remoteAddress || '?'
+}
+
+// An address that cannot be a visitor's own (loopback, private ranges): a proxy
+// in front of the server, or a local run. Everyone behind it shares it, so its
+// allowance is far larger: a misread header must not shut the site for all.
+const SHARED_ADDRESS = /^(::1$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|f[cd][0-9a-f]{2}:|::ffff:(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.))/i
+let warnedShared = false
+function allowVisitor(kind, who, perMinute, burst) {
+  if (SHARED_ADDRESS.test(who)) {
+    if (process.env.TRUST_PROXY && !warnedShared) {
+      warnedShared = true
+      console.warn(`visitors appear as ${who}: their own addresses are not reaching the server (see /api/whoami); per-visitor limits are relaxed`)
+    }
+    return allow(`${kind} shared ${who}`, perMinute * 50, burst * 50)
+  }
+  stats.visitors.add(who)
+  return allow(`${kind} ${who}`, perMinute, burst)
+}
 
 async function api(path, req, res) {
   const who = clientOf(req)
   // a page polls about 35 times a minute; this leaves room for several tabs
-  if (!allow('api ' + who, 240, 80)) return send(res, 429, { error: 'too many requests' }, undefined, { 'retry-after': '10' })
+  stats.api++
+  if (path === '/api/whoami') {
+    return send(res, 200, { client: who, forwardedFor: req.headers['x-forwarded-for'] || null, socket: req.socket.remoteAddress || null, header: process.env.CLIENT_IP_HEADER || null, trustProxy: process.env.TRUST_PROXY || null }, undefined, { 'cache-control': 'no-store' })
+  }
+  if (!allowVisitor('api', who, 240, 80)) return send(res, 429, { error: 'too many requests' }, undefined, { 'retry-after': '10' })
   try {
     const sources = { '/api/aircraft': [aircraft, 'no-store'], '/api/arrivals': [arrivals, 'max-age=10'], '/api/trains': [trains, 'max-age=15'], '/api/weather': [weather, 'max-age=300'] }
     const source = sources[path]
@@ -492,7 +576,7 @@ async function api(path, req, res) {
     }
     const m = path.match(/^\/api\/route\/([A-Z0-9]{2,8})$/i)
     if (m) {
-      if (!allow('route ' + who, 30, 15)) return send(res, 429, { error: 'too many requests' }, undefined, { 'retry-after': '20' })
+      if (!allowVisitor('route', who, 30, 15)) return send(res, 429, { error: 'too many requests' }, undefined, { 'retry-after': '20' })
       const value = await route(m[1].toUpperCase())
       // undefined: not looked up this time, so the page may ask again later
       return send(res, 200, { route: value ?? null }, undefined, { 'cache-control': value === undefined ? 'no-store' : 'max-age=3600' })
@@ -553,7 +637,8 @@ async function file(path, req, res) {
   // A page load is some forty small files and the map twice (page and worker).
   // The map is the one big download, so it has a tighter allowance of its own.
   const who = clientOf(req)
-  if (!allow('file ' + who, 600, 300) || (inData && !allow('data ' + who, 30, 20))) {
+  stats.files++
+  if (!allowVisitor('file', who, 600, 300) || (inData && !allowVisitor('data', who, 30, 20))) {
     return send(res, 429, 'too many requests', 'text/plain', { 'retry-after': '30' })
   }
   try {
@@ -568,6 +653,13 @@ async function file(path, req, res) {
       return res.end()
     }
     const headers = { 'cache-control': 'no-cache', 'last-modified': stamp }
+    if (rel === '/index.html') {
+      // link previews need absolute addresses: the page is told where it is served from
+      const host = /^[\w.:-]+$/.test(req.headers.host || '') ? req.headers.host : ''
+      const proto = (process.env.TRUST_PROXY && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim()) || 'http'
+      const page = (await readFile(full, 'utf8')).replaceAll('__ORIGIN__', host ? `${proto === 'https' ? 'https' : 'http'}://${host}` : '')
+      return send(res, 200, page, type, { ...headers, vary: 'host' })
+    }
     let body
     let encoding = COMPRESSIBLE.test(type) && s.size >= 1024 ? accepted(req) : null
     if (encoding) {

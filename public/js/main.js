@@ -50,6 +50,7 @@ function resize() {
   cam.height = window.innerHeight
   canvas.width = Math.round(cam.width * dpr)
   canvas.height = Math.round(cam.height * dpr)
+  cam.scale = Math.max(cam.scale, minScale())
 }
 
 function fitView() {
@@ -59,7 +60,7 @@ function fitView() {
   cam.scale = clamp(cam.width / 2400, 0.2, 1.2)
   // optional deep-link: ?zoom=1.2&x=-1500&y=200&rot=25&time=day
   const q = new URLSearchParams(location.search)
-  if (q.has('zoom')) cam.scale = clamp(Number(q.get('zoom')) || cam.scale, 0.08, 6)
+  if (q.has('zoom')) cam.scale = clamp(Number(q.get('zoom')) || cam.scale, minScale(), 6)
   if (q.has('x')) cam.cx = Number(q.get('x')) || 0
   if (q.has('y')) cam.cy = Number(q.get('y')) || 0
   if (q.has('rot')) cam.angle = ((Number(q.get('rot')) || 0) * Math.PI) / 180
@@ -137,7 +138,8 @@ async function pollAircraft() {
   } catch (err) {
     console.warn('aircraft', err)
   }
-  setTimeout(pollAircraft, document.hidden ? 15000 : 2500)
+  // movement between updates is worked out on the page, so this need not be frequent
+  setTimeout(pollAircraft, document.hidden ? 30000 : 5000)
 }
 
 async function pollTrains() {
@@ -759,8 +761,13 @@ canvas.addEventListener(
   { passive: false },
 )
 
+// How far out the view may go: a little over three kilometres across, the airport and
+// its surroundings. Further out there is only cloud, and aircraft passing by
+// that have nothing to do with this airport.
+const minScale = () => clamp(cam.width / 3300, 0.2, 0.7)
+
 function zoomAt(px, py, k) {
-  const next = clamp(cam.scale * k, 0.1, 6)
+  const next = clamp(cam.scale * k, minScale(), 6)
   const [wx, wy] = cam.unproject(px, py)
   cam.scale = next
   if (!follow) {
