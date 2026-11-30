@@ -33,7 +33,6 @@ refills within a couple of minutes.
 |---|---|
 | `server.js` | Static server + cached proxies: `/api/aircraft` (adsb.fi), `/api/trains` (TfL), `/api/arrivals` (inbound flights: ADS-B within 120 nm matched to usual routes, estimated times), `/api/weather` (aviationweather.gov), `/api/route/:callsign` (adsbdb) |
 | `scripts/fetch-osm.mjs` | Rebuilds `data/eglc.json` from OpenStreetMap (`npm run map`) |
-| `scripts/gen-textures.mjs` | Regenerates the ground detail textures with an image model (needs `TOGETHER_API_KEY`) |
 | `public/js/airport.js` | Everything airport-specific: reference point, map area, stations. Shared by client, server and map builder |
 | `public/js/camera.js` | Isometric projection, pan/zoom/rotate |
 | `public/js/map-layer.js` | Static map and night lights, rendered to offscreen canvases. All procedural from OSM: sun-cast shadows, glazing, rooftop plant, pitched house roofs, jet bridges, control tower, parked cars, stand and holding-point markings |

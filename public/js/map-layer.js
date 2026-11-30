@@ -40,14 +40,11 @@ const C = {
   inkSoft: 'rgba(34,28,36,0.4)',
   shadow: 'rgba(18,24,44,',
 }
-// Photographic detail textures are not used in this style.
-export const USES_TEXTURES = false
 
 const ROAD_WIDTH = { motorway: 13, trunk: 10.5, primary: 9, secondary: 8, tertiary: 7, unclassified: 6.5, residential: 6, service: 4.6 }
 const ROAD_ORDER = ['service', 'residential', 'unclassified', 'tertiary', 'secondary', 'primary', 'trunk', 'motorway']
 const CAR_COLORS = ['#e9eaeb', '#b6b9be', '#2c2f36', '#7b7f87', '#963a33', '#34507c', '#d8d3c4']
 
-import { texturePattern } from './textures.js'
 import { AIRPORT } from './airport.js'
 import { makeCanvas } from './canvas-util.js'
 import { HEIGHT } from './camera.js'
@@ -231,7 +228,6 @@ export class MapLayer {
     this.terminalLabels = []
     this.stands = []
     this.holds = []
-    this.textures = null // set by the app once the images have loaded
 
     // extent of the modelled area in local metres: [west, south, east, north]
     this.bounds = data.bounds || [-3000, -2000, 3000, 2000]
@@ -686,22 +682,6 @@ export class MapLayer {
       }
     }
 
-    // Detail textures are blended over the flat colours ("overlay"), so they
-    // add grain and patchiness without moving the palette.
-    const textured = (name, strength, draw) => {
-      if (!USES_TEXTURES) return
-      const t = texturePattern(ctx, this.textures?.[name], s * dpr)
-      if (!t) return
-      ctx.save()
-      ctx.globalCompositeOperation = 'overlay'
-      ctx.globalAlpha = strength * t.alpha
-      draw(t.pattern)
-      ctx.restore()
-    }
-    const wholeView = (pattern) => {
-      ctx.fillStyle = pattern
-      ctx.fillRect(view[0], view[1], view[2] - view[0], view[3] - view[1])
-    }
 
     // --- land ---
     fillAll(this.layers.aerodrome, C.aerodrome)
@@ -745,8 +725,6 @@ export class MapLayer {
       ctx.stroke()
       ctx.lineCap = 'butt'
     }
-    textured('meadow', 0.75, wholeView)
-    textured('grass', 0.6, wholeView)
     fillAll(this.layers.wood, C.wood)
     // Water lies below the quays. The basin is filled with the colour of the
     // quay wall and the water is drawn a wall's height lower inside it, so the
@@ -765,7 +743,6 @@ export class MapLayer {
       const drop = 2.6 * HEIGHT * s // the wall's height on screen
       ctx.setTransform(m[0] * dpr, m[1] * dpr, m[2] * dpr, m[3] * dpr, m[4] * dpr, (m[5] + drop) * dpr)
       fillAll(waters, C.water)
-      textured('water', 0.35, (pattern) => fillAll(waters, pattern))
       // drawn ripples: short light and dark strokes on a jittered grid
       if (s > 0.4) {
         const step = s > 1.5 ? 22 : 34
@@ -835,14 +812,12 @@ export class MapLayer {
 
     // --- car parks ---
     fillAll(this.layers.parking, C.parking, 'rgba(40,42,48,0.5)', Math.max(0.3, 0.6 * px))
-    textured('asphalt', 0.7, (pattern) => fillAll(this.layers.parking, pattern))
     // parked cars: flat marks from a distance, little 3D cars up close (drawn with the buildings)
     const cars3d = s > 1.5
     if (s > 0.85 && !cars3d) this.#cars(ctx, visible)
 
     // --- aprons ---
     fillAll(this.layers.apron, C.apron, C.apronEdge, Math.max(0.8, px))
-    textured('concrete', 0.85, (pattern) => fillAll(this.layers.apron, pattern))
     if (s > 0.35) {
       for (const f of this.layers.apron) {
         if (!visible(f.bbox)) continue
@@ -941,7 +916,6 @@ export class MapLayer {
       strokeAll(this.layers.taxiway, C.taxiLine, (f) => (f.lane ? null : f.w - 1.6))
       strokeAll(this.layers.taxiway, C.taxiway, (f) => (f.lane ? null : f.w - 2.6))
     }
-    textured('asphalt', 0.75, (pattern) => strokeAll(this.layers.taxiway, pattern, (f) => (f.lane ? null : Math.max(f.w, 1.5 * px))))
     if (s > 0.16) strokeAll(this.layers.taxiway, C.taxiLine, Math.max(0.5, 0.75 * px))
 
     // --- runways ---
@@ -956,13 +930,6 @@ export class MapLayer {
       ctx.lineWidth = f.w
       strokeLine(ctx, f.pts)
     }
-    textured('asphalt', 0.75, (pattern) => {
-      ctx.strokeStyle = pattern
-      for (const f of this.layers.runway) {
-        ctx.lineWidth = f.w
-        strokeLine(ctx, f.pts)
-      }
-    })
     for (const r of this.runways) this.#runwayMarkings(ctx, r, px)
 
     // --- holding points and stands ---
