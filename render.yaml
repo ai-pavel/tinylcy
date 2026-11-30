@@ -14,11 +14,16 @@ services:
     healthCheckPath: /healthz
     autoDeployTrigger: commit # deploy on every push to the branch
     envVars:
-      # Two proxies stand in front of the server (Cloudflare, then Render's
-      # own): the visitor's address is the third from the end of
-      # X-Forwarded-For. Check with /api/whoami after deploying.
+      # Cloudflare stands in front of Render and puts the visitor's address in
+      # CF-Connecting-IP; it refuses requests that try to supply that header
+      # themselves. X-Forwarded-For is not used for this: its length differs
+      # between instance types, and its first entry can be forged.
+      # Check with /api/whoami after deploying.
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
+      # still needed so that X-Forwarded-Proto is believed (https in link previews)
       - key: TRUST_PROXY
-        value: "3"
+        value: "2"
     # Uncomment once the domain is bought; the www form is redirected automatically.
     # domains:
     #   - example.com

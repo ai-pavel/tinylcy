@@ -20,8 +20,8 @@ sets the view (x/y are metres east/north of the aerodrome reference point);
 ## Deploy (Render)
 
 `render.yaml` describes one always-on web service: smallest paid instance,
-Frankfurt, health check on `/healthz`, `TRUST_PROXY=3` (the visitor's address is
-the third from the end of `X-Forwarded-For`; `/api/whoami` shows what the server sees). In Render choose
+Frankfurt, health check on `/healthz`, `CLIENT_IP_HEADER=cf-connecting-ip` (the
+visitor's address as Cloudflare reports it; `/api/whoami` shows what the server sees). In Render choose
 **New → Blueprint**, pick this repository, and apply. Node is pinned by
 `.node-version`. Run exactly one instance: caches and departure states live in
 the server's memory. The route cache in `.cache/` is lost on each deploy and
