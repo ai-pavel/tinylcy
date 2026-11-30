@@ -266,7 +266,7 @@ function draw(t) {
 
   if (!clean) {
     drawCloudBank(now)
-    weatherFx.draw(ctx, W, H, dt, night)
+    weatherFx.drawShadows(ctx, W, H, dt, night)
   }
 
   const tint = skyTint(night, timeMode === 'night' ? -20 : elevation)
@@ -293,6 +293,7 @@ function draw(t) {
     traffic.step(dt)
     traffic.draw(ctx, cam, night, now, occlusion, fleet)
     fleet.draw(ctx, cam, night, now)
+    weatherFx.drawPrecipitation(ctx, W, H, dt, night)
     drawStations(now, night)
   }
 

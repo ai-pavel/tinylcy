@@ -550,6 +550,12 @@ async function file(path, req, res) {
   const rel = inData ? path.slice('/data'.length) : path === '/' ? '/index.html' : path
   const full = normalize(join(base, rel))
   if (!full.startsWith(base + sep)) return send(res, 403, 'forbidden', 'text/plain')
+  // A page load is some forty small files and the map twice (page and worker).
+  // The map is the one big download, so it has a tighter allowance of its own.
+  const who = clientOf(req)
+  if (!allow('file ' + who, 600, 300) || (inData && !allow('data ' + who, 30, 20))) {
+    return send(res, 429, 'too many requests', 'text/plain', { 'retry-after': '30' })
+  }
   try {
     const s = await stat(full)
     if (!s.isFile()) throw new Error()
@@ -586,6 +592,8 @@ createServer((req, res) => {
   }
   if (path.includes('\0')) return send(res, 400, 'bad request', 'text/plain')
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'method not allowed', 'text/plain', { allow: 'GET, HEAD' })
+  // for the host's health check: answers without touching any data source
+  if (path === '/healthz') return send(res, 200, 'ok', 'text/plain', { 'cache-control': 'no-store' })
   if (path.startsWith('/api/')) return api(path, req, res)
   return file(path, req, res)
 }).listen(PORT, () => console.log(`${AIRPORT.title} → http://localhost:${PORT}`))

@@ -17,6 +17,15 @@ registration or hex); `/?time=day|night|live&zoom=1.5&x=-700&y=300&rot=25`
 sets the view (x/y are metres east/north of the aerodrome reference point);
 `/?clean=1` shows the bare map without panels or aircraft.
 
+## Deploy (Render)
+
+`render.yaml` describes one always-on web service: smallest paid instance,
+Frankfurt, health check on `/healthz`, `TRUST_PROXY=1`. In Render choose
+**New → Blueprint**, pick this repository, and apply. Node is pinned by
+`.node-version`. Run exactly one instance: caches and departure states live in
+the server's memory. The route cache in `.cache/` is lost on each deploy and
+refills within a couple of minutes.
+
 ## Layout
 
 | Path | What |

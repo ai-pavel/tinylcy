@@ -1,0 +1,23 @@
+# Render Blueprint: one always-on web service.
+# https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: tinylcy
+    runtime: node
+    region: frankfurt # nearest to London; cannot be changed after creation
+    plan: 0.5c-512mb # the smallest paid instance: a free one sleeps when idle
+    # Exactly one instance: the server keeps its caches and departure states in
+    # memory, and each extra copy would repeat every upstream request.
+    numInstances: 1
+    buildCommand: npm install # there are no dependencies; this is a formality
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit # deploy on every push to the branch
+    envVars:
+      # Render sits in front of the server: take the visitor's address from the
+      # forwarding header, so rate limits apply per visitor.
+      - key: TRUST_PROXY
+        value: "1"
+    # Uncomment once the domain is bought; the www form is redirected automatically.
+    # domains:
+    #   - example.com

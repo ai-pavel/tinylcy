@@ -8,5 +8,5 @@
     "start": "node server.js",
     "map": "node scripts/fetch-osm.mjs"
   },
-  "engines": { "node": ">=20" }
+  "engines": { "node": ">=22 <27" }
 }

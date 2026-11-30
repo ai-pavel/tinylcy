@@ -69,7 +69,8 @@ export class WeatherFx {
     return best
   }
 
-  draw(ctx, w, h, dt, night) {
+  // Cloud shadows drifting over the ground.
+  drawShadows(ctx, w, h, dt, night) {
     if (!this.metar) return
     // wdir is a number or 'VRB' (variable); fall back to the prevailing south-westerly
     const wdir = Number.isFinite(Number(this.metar.wdir)) ? Number(this.metar.wdir) : 240
@@ -97,6 +98,15 @@ export class WeatherFx {
       }
     }
 
+  }
+
+  // Rain, snow or mist, in front of the whole scene. Drawn after the night
+  // tint: under it the drops would be darkened to nothing.
+  drawPrecipitation(ctx, w, h, dt, night) {
+    if (!this.metar) return
+    const wdir = Number.isFinite(Number(this.metar.wdir)) ? Number(this.metar.wdir) : 240
+    const mx = -Math.sin((wdir * Math.PI) / 180)
+    const windSpd = Number(this.metar.wspd) || 4
     const kind = this.kind
     if (kind === 'mist') {
       ctx.fillStyle = `rgba(220,225,232,${night > 0.5 ? 0.12 : 0.25})`
@@ -109,7 +119,7 @@ export class WeatherFx {
     while (this.drops.length < target) this.drops.push({ x: Math.random() * w, y: Math.random() * h, v: 0.7 + Math.random() * 0.6 })
     this.drops.length = target
     const snow = kind === 'snow'
-    ctx.strokeStyle = night > 0.5 ? 'rgba(190,205,240,0.28)' : 'rgba(235,240,250,0.4)'
+    ctx.strokeStyle = night > 0.5 ? 'rgba(200,214,245,0.42)' : 'rgba(235,240,250,0.4)'
     ctx.fillStyle = 'rgba(255,255,255,0.85)'
     ctx.lineWidth = 1
     ctx.beginPath()
