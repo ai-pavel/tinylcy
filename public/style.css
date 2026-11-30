@@ -561,9 +561,8 @@ a {
   }
 }
 
-/* bare map for tile rendering (?clean=1); panels hidden with the H key */
-body.bare > :not(canvas),
-body.clean > :not(canvas) {
+/* panels hidden with the H key */
+body.bare > :not(canvas) {
   display: none !important;
 }
 

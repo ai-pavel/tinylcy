@@ -28,9 +28,6 @@ let selectedStation = null
 let follow = false
 let timeMode = 'live' // live | day | night
 let lastDataAt = 0
-// ?clean=1 shows the bare map only (no panels, aircraft, labels, cloud or weather): used to render tiles
-const clean = new URLSearchParams(location.search).has('clean')
-if (clean) document.body.classList.add('clean')
 let wanted = (new URLSearchParams(location.search).get('flight') || '').toUpperCase() || null
 
 let sun = { sx: -0.57, sy: -0.82, el: 0.66, strength: 1, key: '' }
@@ -264,10 +261,8 @@ function draw(t) {
   }
   tiles.draw(ctx, cam, 'day')
 
-  if (!clean) {
-    drawCloudBank(now)
-    weatherFx.drawShadows(ctx, W, H, dt, night)
-  }
+  drawCloudBank(now)
+  weatherFx.drawShadows(ctx, W, H, dt, night)
 
   const tint = skyTint(night, timeMode === 'night' ? -20 : elevation)
   if (tint) {
@@ -286,16 +281,14 @@ function draw(t) {
     ctx.globalAlpha = 1
   }
 
-  if (!clean) {
-    drawTerminalLabels(night)
-    rail.step(dt, now)
-    rail.draw(ctx, cam, night, occlusion)
-    traffic.step(dt)
-    traffic.draw(ctx, cam, night, now, occlusion, fleet)
-    fleet.draw(ctx, cam, night, now)
-    weatherFx.drawPrecipitation(ctx, W, H, dt, night)
-    drawStations(now, night)
-  }
+  drawTerminalLabels(night)
+  rail.step(dt, now)
+  rail.draw(ctx, cam, night, occlusion)
+  traffic.step(dt)
+  traffic.draw(ctx, cam, night, now, occlusion, fleet)
+  fleet.draw(ctx, cam, night, now)
+  weatherFx.drawPrecipitation(ctx, W, H, dt, night)
+  drawStations(now, night)
 
   if (now - uiTick > 0.5) {
     uiTick = now
