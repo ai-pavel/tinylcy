@@ -603,3 +603,14 @@ body.bare > :not(canvas) {
     grid-template-columns: repeat(4, 40px);
   }
 }
+
+/* facts about the airport */
+.facts {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.facts li {
+  margin-bottom: 9px;
+}

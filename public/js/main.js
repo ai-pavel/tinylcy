@@ -833,6 +833,7 @@ $('arrival-list').onclick = $('departure-list').onclick = (e) => {
   renderDepartures()
 }
 $('open-about').onclick = () => $('about').showModal()
+$('open-facts').onclick = () => $('facts').showModal()
 $('open-collection').onclick = () => {
   renderCollection()
   $('collection').showModal()

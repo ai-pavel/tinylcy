@@ -93,6 +93,7 @@
       <button class="icon-btn" id="zoom-out" title="Zoom out (−)">－</button>
       <button class="icon-btn" id="rot-left" title="Rotate (Q)">⟲</button>
       <button class="icon-btn" id="rot-right" title="Rotate (E)">⟳</button>
+      <button class="icon-btn" id="open-facts" title="About the airport">✈</button>
       <button class="icon-btn" id="time-mode" title="Time of day (N)">◐</button>
       <button class="icon-btn" id="open-collection" title="Collection">★</button>
       <button class="icon-btn" id="open-about" title="About">i</button>
@@ -105,6 +106,26 @@
       </div>
       <p class="muted" id="collection-summary">Liveries you see on the map are collected here.</p>
       <div class="collection-grid" id="collection-grid"></div>
+    </dialog>
+
+    <dialog class="card modal" id="facts">
+      <div class="modal-head">
+        <h2>London City Airport</h2>
+        <button class="icon-btn" data-close aria-label="Close">✕</button>
+      </div>
+      <p>A small airport in the old Royal Docks, about 6 miles east of the City of London and 3 miles east of Canary Wharf. A few things make it unlike any other.</p>
+      <ul class="facts">
+        <li><b>A steep way down.</b> Aircraft descend at 5.5°, nearly twice the usual 3°. Crews and aircraft need special certification for it. When the airport opened the angle was 7.5°, chosen to keep the noise down.</li>
+        <li><b>One short runway.</b> Runway 09/27 is 1,508 m long, with water on both sides. It was 1,080 m at first and was extended in 1992.</li>
+        <li><b>Small aircraft only.</b> Nothing bigger than an Embraer E195-E2, an Airbus A220 or an A318 may use it.</li>
+        <li><b>The tower is not here.</b> Since early 2021 the airport has been controlled remotely: the controllers sit at the NATS centre in Swanwick, Hampshire, and watch it through cameras.</li>
+        <li><b>It keeps quiet hours.</b> Because of noise, flights are allowed only from 06:30 to 22:30 on weekdays, until 13:00 on Saturdays and from 12:30 on Sundays. From Saturday lunchtime to Sunday lunchtime the airport is silent.</li>
+        <li><b>It started with a stunt.</b> In 1982 Captain Harry Gee landed a Dash 7 on Heron Quays in Docklands to show that an airport here could work. The first commercial flights left on 26 October 1987, and Queen Elizabeth II opened the airport that November.</li>
+        <li><b>New York from the docks.</b> In September 2009 British Airways began flights to New York JFK with an Airbus A318, stopping at Shannon on the way: the smallest airliner on a transatlantic service since jets began crossing in 1958.</li>
+        <li><b>From 133,000 to 5 million.</b> It carried 133,000 passengers in 1988, its first full year, and 5.1 million in 2019.</li>
+        <li><b>By train to the door.</b> The DLR station opened on 2 December 2005. There are no jet bridges: passengers walk out to the aircraft.</li>
+      </ul>
+      <p class="muted">Source: <a href="https://en.wikipedia.org/wiki/London_City_Airport" target="_blank" rel="noopener">Wikipedia</a>. Not affiliated with London City Airport.</p>
     </dialog>
 
     <dialog class="card modal" id="about">
